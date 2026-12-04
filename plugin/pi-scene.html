@@ -1,0 +1,372 @@
+<!doctype html>
+<html>
+    <head>
+        <script>
+            function connectOpenActionSocket(
+                inPort,
+                inPropertyInspectorUUID,
+                inRegisterEvent,
+                inInfo,
+                inActionInfo,
+            ) {
+                const websocket = new WebSocket("ws://localhost:" + inPort);
+                inActionInfo = JSON.parse(inActionInfo);
+
+                // The whole settings object lives here so that editing one
+                // part (label, targets) never drops another (the stored scene).
+                let settings = inActionInfo.payload.settings ?? {};
+                let inventory = null;
+
+                const $ = (id) => document.getElementById(id);
+                const targets = () => {
+                    settings.targets ??= {};
+                    settings.targets.windows ??= [];
+                    settings.targets.tabs ??= [];
+                    return settings.targets;
+                };
+
+                const send = (message) => websocket.send(JSON.stringify(message));
+                const save = () =>
+                    send({ event: "setSettings", context: inActionInfo.context, payload: settings });
+                const askInventory = () =>
+                    send({
+                        event: "sendToPlugin",
+                        action: inActionInfo.action,
+                        context: inActionInfo.context,
+                        payload: { request: "inventory", targets: targets() },
+                    });
+                const changed = () => {
+                    save();
+                    askInventory();
+                };
+
+                // One checkbox row. `onToggle(checked)` edits the targets.
+                const row = (name, detail, checked, onToggle) => {
+                    const label = document.createElement("label");
+                    label.className = "entry";
+                    const box = document.createElement("input");
+                    box.type = "checkbox";
+                    box.checked = checked;
+                    box.addEventListener("change", () => {
+                        onToggle(box.checked);
+                        changed();
+                    });
+                    const text = document.createElement("span");
+                    text.className = "text";
+                    const top = document.createElement("span");
+                    top.className = "name";
+                    top.textContent = name;
+                    const bottom = document.createElement("span");
+                    bottom.className = "detail";
+                    bottom.textContent = detail;
+                    text.append(top, bottom);
+                    label.append(box, text);
+                    return label;
+                };
+
+                const hint = (text) => {
+                    const div = document.createElement("div");
+                    div.className = "hint";
+                    div.textContent = text;
+                    return div;
+                };
+
+                const renderTargets = () => {
+                    const windows = $("windows");
+                    const tabs = $("tabs");
+                    const missing = $("missing");
+                    windows.innerHTML = tabs.innerHTML = missing.innerHTML = "";
+                    $("missing_section").hidden = true;
+                    if (!inventory) {
+                        windows.append(hint("Looking for open windows…"));
+                        return;
+                    }
+                    if (inventory.error) {
+                        windows.append(hint("Could not list windows: " + inventory.error));
+                        return;
+                    }
+                    const t = targets();
+                    for (const w of inventory.windows) {
+                        windows.append(
+                            row(w.caption || w.class, w.class, w.target != null, (on) => {
+                                if (on) t.windows.push({ class: w.class, caption: w.caption });
+                                else t.windows.splice(w.target, 1);
+                            }),
+                        );
+                    }
+                    if (inventory.windows.length === 0) windows.append(hint("No windows are open."));
+
+                    if (!inventory.firefox) {
+                        tabs.append(
+                            hint("Firefox is not connected. Load the Scene Switcher extension in Firefox to choose tabs."),
+                        );
+                    }
+                    for (const tab of inventory.tabs) {
+                        tabs.append(
+                            row(tab.title || tab.url, tab.url, tab.target != null, (on) => {
+                                if (on) t.tabs.push({ url: tab.url, title: tab.title });
+                                else t.tabs.splice(tab.target, 1);
+                            }),
+                        );
+                    }
+
+                    // Chosen earlier but not open now: still part of the scene until unticked.
+                    // Highest index first, so removing one doesn't shift the others.
+                    const gone = [
+                        ...inventory.missing_windows.map((i) => ({ list: t.windows, i, name: t.windows[i]?.caption || t.windows[i]?.class, detail: t.windows[i]?.class })),
+                        ...inventory.missing_tabs.map((i) => ({ list: t.tabs, i, name: t.tabs[i]?.title || t.tabs[i]?.url, detail: t.tabs[i]?.url })),
+                    ].filter((g) => g.list[g.i]);
+                    for (const g of gone) {
+                        const item = g.list[g.i];
+                        missing.append(
+                            row(g.name, g.detail, true, () => {
+                                const at = g.list.indexOf(item);
+                                if (at >= 0) g.list.splice(at, 1);
+                            }),
+                        );
+                    }
+                    $("missing_section").hidden = gone.length === 0;
+                };
+
+                const level = (l) => l.volume_percent + "%" + (l.muted ? " muted" : "");
+
+                const renderStored = () => {
+                    $("label").value = settings.label ?? "";
+                    const scene = settings.scene;
+                    const list = $("stored");
+                    list.innerHTML = "";
+                    const t = targets();
+                    $("clear_btn").disabled = !scene && t.windows.length + t.tabs.length === 0;
+                    if (!scene) {
+                        $("saved_at").textContent = "Nothing stored yet";
+                        return;
+                    }
+                    $("saved_at").textContent = settings.saved_at
+                        ? "Stored " + new Date(settings.saved_at * 1000).toLocaleString()
+                        : "Stored";
+                    const add = (name, detail) => {
+                        const div = document.createElement("div");
+                        div.className = "entry stored";
+                        const a = document.createElement("span");
+                        a.className = "name";
+                        a.textContent = name;
+                        const b = document.createElement("span");
+                        b.className = "detail";
+                        b.textContent = detail;
+                        div.append(a, b);
+                        list.append(div);
+                    };
+                    for (const w of scene.windows ?? []) {
+                        const parts = [Math.round(w.width) + "×" + Math.round(w.height) + " on " + (w.output ?? "?")];
+                        if (w.minimized) parts.push("minimized");
+                        else if (w.fullscreen) parts.push("fullscreen");
+                        else if (w.maximize_mode === 3) parts.push("maximized");
+                        for (const s of w.audio ?? []) parts.push("audio " + level(s));
+                        add(w.caption || w.class, parts.join(" · "));
+                    }
+                    for (const tab of scene.tabs ?? []) {
+                        const parts = [
+                            tab.pip
+                                ? "popped out, " + Math.round(tab.pip.width) + "×" + Math.round(tab.pip.height) + " on " + (tab.pip.output ?? "?")
+                                : tab.active ? "in its tab, showing" : "in its tab",
+                        ];
+                        const audio = (scene.audio ?? []).find((a) => a.url === tab.url);
+                        if (audio) parts.push("audio " + level(audio.stream) + (audio.tab_muted ? ", tab muted" : ""));
+                        add(tab.title || tab.url, parts.join(" · "));
+                    }
+                };
+
+                websocket.onopen = () => {
+                    send({ event: inRegisterEvent, uuid: inPropertyInspectorUUID });
+                    // A store may have happened since the action info was captured.
+                    send({ event: "getSettings", context: inActionInfo.context });
+                    askInventory();
+                };
+
+                websocket.onmessage = (event) => {
+                    const data = JSON.parse(event.data);
+                    if (data.event == "didReceiveSettings") {
+                        settings = data.payload.settings ?? {};
+                        renderStored();
+                        renderTargets();
+                    } else if (data.event == "sendToPropertyInspector" && data.payload?.event == "inventory") {
+                        inventory = data.payload;
+                        renderTargets();
+                    }
+                };
+
+                $("label").addEventListener("change", () => {
+                    settings.label = $("label").value;
+                    save();
+                });
+                $("refresh_btn").addEventListener("click", askInventory);
+                $("clear_btn").addEventListener("click", () => {
+                    // Clearing forgets what the key covers too; only the label stays.
+                    settings.scene = null;
+                    settings.saved_at = 0;
+                    settings.targets = { windows: [], tabs: [] };
+                    renderStored();
+                    changed();
+                });
+
+                renderStored();
+                renderTargets();
+            }
+
+            const connectElgatoStreamDeckSocket = connectOpenActionSocket;
+        </script>
+        <style>
+            * {
+                font-family: system-ui, sans-serif;
+                font-size: 16px;
+                color: oklch(92.2% 0 0);
+            }
+
+            body {
+                margin: 16px;
+                background-color: oklch(20.5% 0 0);
+            }
+
+            .section {
+                margin-bottom: 20px;
+            }
+
+            .section-title {
+                font-weight: bold;
+                margin-bottom: 8px;
+            }
+
+            .subtitle {
+                color: oklch(80% 0 0);
+                font-size: 14px;
+                margin: 12px 0 6px;
+            }
+
+            .hint {
+                color: oklch(70% 0 0);
+                font-size: 14px;
+                margin-bottom: 8px;
+            }
+
+            input[type="text"] {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 8px 10px;
+                background-color: oklch(25% 0 0);
+                border: 1px solid oklch(35% 0 0);
+                border-radius: 4px;
+            }
+
+            .entry {
+                display: flex;
+                align-items: center;
+                padding: 8px 12px;
+                margin-bottom: 4px;
+                background-color: oklch(25% 0 0);
+                border-radius: 4px;
+                gap: 12px;
+            }
+
+            label.entry {
+                cursor: pointer;
+            }
+
+            .entry.stored {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 2px;
+            }
+
+            .entry .text {
+                display: flex;
+                flex-direction: column;
+                min-width: 0;
+                flex: 1;
+            }
+
+            .entry .name,
+            .entry .detail {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            .entry .detail {
+                color: oklch(70% 0 0);
+                font-size: 13px;
+            }
+
+            #saved_at {
+                color: oklch(70% 0 0);
+                font-size: 14px;
+                margin-bottom: 8px;
+            }
+
+            button {
+                margin-top: 8px;
+                padding: 8px 14px;
+                background-color: transparent;
+                border: 1px solid oklch(45% 0 0);
+                border-radius: 4px;
+                cursor: pointer;
+            }
+
+            button:hover:not(:disabled) {
+                background-color: oklch(32% 0 0);
+            }
+
+            #clear_btn {
+                color: oklch(70% 0.15 20);
+                border-color: oklch(50% 0.1 20);
+            }
+
+            #clear_btn:hover:not(:disabled) {
+                background-color: oklch(50% 0.2 20);
+                color: white;
+            }
+
+            button:disabled {
+                opacity: 0.4;
+                cursor: default;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="section">
+            <div class="section-title">Button label</div>
+            <div class="hint">Shown on the key. Leave blank for "Scene N", numbered by the key's position on the deck.</div>
+            <input id="label" type="text" maxlength="12" placeholder="Scene N" />
+        </div>
+
+        <div class="section">
+            <div class="section-title">What this scene covers</div>
+            <div class="hint">
+                The quick way is on the deck: hold the key until it turns
+                blue, click the windows you want (on screen, in the taskbar,
+                or in a taskbar preview), then press the key again. You can
+                also tick them here. Each one is stored with its audio level.
+            </div>
+            <div class="subtitle">Windows</div>
+            <div id="windows"></div>
+            <div class="subtitle">Browser tabs (popped-out video and which tab is showing)</div>
+            <div id="tabs"></div>
+            <div id="missing_section" hidden>
+                <div class="subtitle">Chosen, but not open right now</div>
+                <div id="missing"></div>
+            </div>
+            <button id="refresh_btn">Refresh list</button>
+        </div>
+
+        <div class="section">
+            <div class="section-title">Stored scene</div>
+            <div class="hint">
+                Tap the key to put everything back. To store again without
+                changing what is covered, hold the key until it turns blue,
+                then press it once more.
+            </div>
+            <div id="saved_at"></div>
+            <div id="stored"></div>
+            <button id="clear_btn">Clear scene</button>
+        </div>
+    </body>
+</html>

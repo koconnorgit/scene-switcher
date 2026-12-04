@@ -1,0 +1,52 @@
+{
+  "Name": "Scene Switcher",
+  "Author": "koconnorgit",
+  "Version": "0.1.0",
+  "CodePaths": {
+    "x86_64-unknown-linux-gnu": "scene-switcher-plugin-x86_64-unknown-linux-gnu"
+  },
+  "CodePathLin": "scene-switcher-plugin-x86_64-unknown-linux-gnu",
+  "OS": [
+    {
+      "Platform": "linux"
+    }
+  ],
+  "Category": "Scene Switcher",
+  "Description": "Store and recall desktop scenes on KDE Plasma: window positions, popped-out browser videos and audio levels, on collapsible scene keys.",
+  "Icon": "img/icon",
+  "Actions": [
+    {
+      "Icon": "img/scene",
+      "Name": "Scene",
+      "UUID": "io.github.koconnorgit.scene-switcher.scene",
+      "Tooltip": "Tap to recall. Hold, click the windows to include, then press again to store",
+      "PropertyInspectorPath": "pi-scene.html",
+      "Controllers": ["Keypad"],
+      "States": [
+        {}
+      ]
+    },
+    {
+      "Icon": "img/scene-collapse",
+      "Name": "Collapse Scenes",
+      "UUID": "io.github.koconnorgit.scene-switcher.scene-collapse",
+      "Tooltip": "Fold the scene keys down to the Clear Scene key; tap that key to bring them back",
+      "PropertyInspectorPath": "pi-scene-collapse.html",
+      "Controllers": ["Keypad"],
+      "States": [
+        {}
+      ]
+    },
+    {
+      "Icon": "img/scene-clear",
+      "Name": "Clear Scene",
+      "UUID": "io.github.koconnorgit.scene-switcher.scene-clear",
+      "Tooltip": "Press, then tap a scene key to erase what it stores; hold 3 seconds to erase them all",
+      "PropertyInspectorPath": "pi-scene-clear.html",
+      "Controllers": ["Keypad"],
+      "States": [
+        {}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+[package]
+name = "scene-switcher"
+version = "0.1.0"
+edition = "2021"
+default-run = "scene-switcher"
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+evdev = "0.12"
+openaction = "2.8.0"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.45", features = ["full"] }
+zbus = { version = "5", features = ["blocking-api"] }
