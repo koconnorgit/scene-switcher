@@ -1,0 +1,126 @@
+# Scene Switcher
+
+Store and recall desktop scenes on KDE Plasma (Wayland) from a Stream Deck: where windows sit, which browser videos are popped out, and how loud everything is.
+
+A scene covers the windows and browser tabs you choose. Recalling it puts each one back:
+
+- **Windows**: position, size, monitor, virtual desktop, minimized / maximized / fullscreen state and stacking order.
+- **Browser tabs** (Firefox): whether the video is popped out into Picture-in-Picture and where that window sits, and which tab is showing.
+- **Audio**: the PipeWire stream volume and mute of every window and tab in the scene.
+
+Anything not in the scene is left alone, and anything in the scene that isn't open is skipped.
+
+There are three parts:
+
+| Part | What it is |
+|---|---|
+| `scene-switcher` | Command-line tool and the library everything else is built on |
+| `plugin/` + `scene-switcher-plugin` | [OpenDeck](https://github.com/nekename/OpenDeck) plugin with Scene, Clear Scene and Collapse Scenes keys |
+| `extension/` | Firefox extension that lets the tool list, mute and focus tabs |
+
+## Requirements
+
+- KDE Plasma 6 on Wayland (window control goes through KWin scripting)
+- PipeWire with the PulseAudio layer, and `pactl` on `PATH`
+- Rust toolchain
+- OpenDeck, for the Stream Deck keys
+- Firefox, for browser tabs (optional)
+- Write access to `/dev/uinput`, for popping videos out (see [How it works](#how-it-works))
+
+Developed and tested on Plasma 6.8, Firefox 161 and OpenDeck 2.14.
+
+## Install
+
+### Stream Deck plugin
+
+```sh
+./plugin/install.sh
+```
+
+This builds everything and copies the plugin to `~/.config/opendeck/plugins/io.github.koconnorgit.scene-switcher.sdPlugin`. Restart OpenDeck to load it the first time. After later rebuilds, reload it without a restart:
+
+```sh
+OpenDeck.AppImage --reload-plugin io.github.koconnorgit.scene-switcher.sdPlugin
+```
+
+OpenDeck only refreshes its action list on start, so new actions need a restart to show up there.
+
+### Firefox bridge
+
+Needed only for browser tabs.
+
+```sh
+cargo build --release
+./target/release/scene-switcher install-firefox
+```
+
+This registers the native messaging host with Firefox. Then load the extension from `extension/`: for a trial, open `about:debugging#/runtime/this-firefox` and choose "Load Temporary Add-on"; for a permanent install, sign it (`npm run sign` in `extension/`, with your Mozilla API keys) and install the resulting file.
+
+`scene-switcher tabs` lists your tabs once the two are connected. Run `install-firefox` again if the binary moves.
+
+## Using the Stream Deck keys
+
+### Scene
+
+- **Tap** to recall the scene.
+- **Hold** for 1 second to choose what the scene covers. The key turns blue. Click the windows you want: on screen, in the taskbar, or in a taskbar hover preview. Each click toggles a window; chosen windows dim. **Press the key again** to store.
+- Hold and then press, without clicking anything, to store the same windows again in their current state.
+- Pressing another Scene key or the Clear key, or waiting 60 seconds, backs out without storing.
+
+Picking a Firefox window also includes its tabs that are playing audio. Picking a Picture-in-Picture window includes the tab it belongs to. Minimized windows can be picked from the taskbar and stay minimized.
+
+The key shows its label and state: `set up` (nothing chosen), `N items`, or `loaded` for the scene last stored or recalled. Unlabelled keys are named `Scene 1`, `Scene 2`, … by their position on the deck. The key's settings in OpenDeck let you set a label, see what is stored, and tick windows and tabs by hand.
+
+Scenes are saved in the key's own settings, so they survive restarts.
+
+### Clear Scene
+
+- **Press**, then tap a Scene key to erase it: what it stored and what it covered. Its label stays.
+- Press again, or wait 10 seconds, to cancel.
+- **Hold** for 3 seconds to erase every scene on the page.
+
+### Collapse Scenes
+
+Press to fold the keys away: every Scene key and the Collapse key go blank and stop responding, and the Clear Scene key reads `Expand`. Tap that to bring them back. The fold is remembered across page switches and restarts. It needs a Clear Scene key on the same page.
+
+## Command line
+
+```sh
+scene-switcher list                            # open windows and their class names
+scene-switcher tabs                            # tabs of every connected Firefox
+scene-switcher capture desk Alacritty firefox  # windows, by class
+scene-switcher capture desk "firefox:Twitch"   # class plus part of the title
+scene-switcher capture stream --tab twitch.tv --tab kick.com
+scene-switcher capture desk --pick             # click windows, then press Enter
+scene-switcher capture desk --all
+scene-switcher recall desk
+scene-switcher scenes
+```
+
+Command-line scenes are JSON files in `~/.config/scene-switcher/scenes/`. They are separate from the scenes stored on Stream Deck keys.
+
+## How it works
+
+- **Windows.** Wayland does not let an application move other applications' windows, so each operation loads a short script into KWin over D-Bus. The script does the work inside the compositor and calls back with the result.
+- **Picking windows.** While a key is picking, a KWin script toggles every window that becomes active, then clears the active window so that the next click on any window counts again. Afterwards focus, stacking order and minimized windows are put back.
+- **Tabs.** The extension talks to a native messaging host, which the tool reaches over a Unix socket in `$XDG_RUNTIME_DIR/scene-switcher/`.
+- **Picture-in-Picture.** Firefox has no API to pop a video out, for pages or for extensions. The tool focuses the tab and presses Firefox's own shortcut (Ctrl+Shift+]) from a virtual keyboard, and closes the pop-out window to pop a video back in. Pop-out windows don't say which tab they belong to, so the tool remembers the ones it opened and identifies others by toggling them once.
+- **Audio.** Levels are read and set per PipeWire stream. A tab's stream is found by the Firefox process and the tab's title; an application's streams by its process and its helper processes. Popping a video in or out never changes its level. Firefox's own tab mute is left alone unless the tab really was tab-muted when the scene was stored.
+
+## Limitations
+
+- KDE Plasma on Wayland only.
+- Firefox only, and its pop-out windows are recognised by the English title "Picture-in-Picture".
+- The Picture-in-Picture shortcut is sent as a US-layout key, and briefly takes keyboard focus.
+- Tabs are remembered by address, so a scene covering one stream does not follow you to another.
+- Clicking inside a window while picking still reaches the application; click the title bar or the taskbar entry instead.
+- A popped-out video that is paused is not recognised when picked, because its tab isn't playing audio.
+- A window that is minimized at recall time gets its position back but not its size.
+
+## Development
+
+```sh
+cargo test
+```
+
+`src/engine.rs` holds capture and recall; `src/kwin/*.js` are the KWin scripts; `src/bin/scene-switcher-plugin.rs` is the OpenDeck plugin.
