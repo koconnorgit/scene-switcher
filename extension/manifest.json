@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Scene Switcher Bridge",
-  "version": "0.1.0",
-  "description": "Lets the scene-switcher desktop app list tabs, mute them and bring them to the front.",
+  "version": "0.2.0",
+  "description": "Lets desktop apps (scene-switcher, Stream Mixer) list tabs, follow which tab is playing audio, mute tabs and bring them to the front.",
   "permissions": [
     "tabs",
     "nativeMessaging"

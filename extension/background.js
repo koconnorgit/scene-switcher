@@ -1,22 +1,25 @@
-// Bridge between Firefox and the scene-switcher desktop app.
-// The app sends {id, op, ...args} over native messaging; we answer {id, ok, result|error}.
+// Bridge between Firefox and desktop apps (scene-switcher, Stream Mixer).
+// An app sends {id, op, ...args} over native messaging; we answer {id, ok, result|error}.
+// Tab changes are also pushed unprompted as {event, at, ...}; the host passes
+// those on to whichever apps subscribed.
 
 const HOST = "scene_switcher";
 let port = null;
 let retryMs = 2000;
 
+const describe = (t) => ({
+  id: t.id,
+  window_id: t.windowId,
+  url: t.url || "",
+  title: t.title || "",
+  active: t.active,
+  audible: !!t.audible,
+  muted: !!(t.mutedInfo && t.mutedInfo.muted),
+});
+
 const ops = {
   async list_tabs() {
-    const tabs = await browser.tabs.query({});
-    return tabs.map((t) => ({
-      id: t.id,
-      window_id: t.windowId,
-      url: t.url || "",
-      title: t.title || "",
-      active: t.active,
-      audible: !!t.audible,
-      muted: !!(t.mutedInfo && t.mutedInfo.muted),
-    }));
+    return (await browser.tabs.query({})).map(describe);
   },
 
   async set_muted({ tab_id, muted }) {
@@ -45,6 +48,19 @@ const ops = {
     }
   },
 };
+
+// `at` is when the browser reported the change. A tab turning audible lands
+// within a few milliseconds of its audio stream starting, which is how a
+// listener tells which stream belongs to which tab.
+function push(event, extra) {
+  if (port) port.postMessage({ event, at: Date.now(), ...extra });
+}
+
+browser.tabs.onUpdated.addListener(
+  (id, change, tab) => push("tab", { changed: Object.keys(change), tab: describe(tab) }),
+  { properties: ["audible", "mutedInfo", "title", "url"] },
+);
+browser.tabs.onRemoved.addListener((id) => push("tab_removed", { tab_id: id }));
 
 async function onMessage(msg) {
   let reply;
