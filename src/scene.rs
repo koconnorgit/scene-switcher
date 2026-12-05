@@ -32,6 +32,21 @@ pub struct WindowTarget {
     /// window does. The surest way to find it again; see [`pair`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The process that owned the window, to tell "that window was closed"
+    /// from "the app was restarted".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i64>,
+}
+
+impl WindowTarget {
+    pub fn of(w: &LiveWindow) -> Self {
+        Self {
+            class: w.class.clone(),
+            caption: w.caption.clone(),
+            id: Some(w.id.clone()),
+            pid: (w.pid > 0).then_some(w.pid),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -63,6 +78,10 @@ pub struct SavedWindow {
     /// title does (a browser window's title follows its showing tab).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The process that owned the window at capture time. If it is still
+    /// running at recall but the window id is gone, the window was closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i64>,
     pub class: String,
     /// Title at capture time. Preferred when several windows share a class.
     pub caption: String,
@@ -89,6 +108,7 @@ impl SavedWindow {
     pub fn from_live(w: &LiveWindow, audio: Vec<SavedStream>) -> Self {
         Self {
             id: Some(w.id.clone()),
+            pid: (w.pid > 0).then_some(w.pid),
             class: w.class.clone(),
             caption: w.caption.clone(),
             title_contains: None,
@@ -176,10 +196,10 @@ impl Scene {
             .iter()
             .map(|w| Wanted {
                 id: w.id.as_deref(),
+                pid: w.pid,
                 class: &w.class,
                 caption: &w.caption,
                 title_contains: w.title_contains.as_deref(),
-                place: Some((w.output.as_deref(), w.x, w.y, w.width, w.height)),
             })
             .collect();
         pair(&wanted, live)
@@ -243,25 +263,28 @@ impl Scene {
 
 struct Wanted<'a> {
     id: Option<&'a str>,
+    /// The process that owned the window when it was saved.
+    pid: Option<i64>,
     class: &'a str,
     caption: &'a str,
     title_contains: Option<&'a str>,
-    /// Where the window was when it was saved: (output, x, y, width, height).
-    place: Option<(Option<&'a str>, f64, f64, f64, f64)>,
 }
 
-/// Pair wanted windows with live ones of the same app, most certain evidence
-/// first:
+/// Pair wanted windows with live ones of the same app. A window is only ever
+/// paired on evidence that it is the saved one; when there is none, the saved
+/// window is left unpaired and whatever the scene held for it is dropped.
+/// Moving a window that was never part of the scene is worse than doing
+/// nothing (user decision 2026-12-04).
 ///
-///  1. the same window id: it is that very window, still open;
-///  2. the same title: two windows of one app keep their roles across a restart;
-///  3. whatever is left, preferring the window on the saved monitor that sits
-///     closest to the saved position.
-///
-/// The third step is a guess, and it used to be "the first window of the app",
-/// which for a browser with two windows was a coin toss: a browser window's
-/// title is its showing tab's, so step 2 fails as soon as the tab changes, and
-/// the scene was then applied to the other window (observed 2026-12-04).
+///  1. The same window id: it is that very window, still open.
+///  2. If the id is gone but the process that owned the window is still
+///     running, the window was closed. Nothing stands in for it, however
+///     similar another window of that app looks.
+///  3. Otherwise the app has been restarted since the scene was stored (or
+///     the scene predates ids), so its windows are all new. The saved window
+///     is then the one with the same title, or failing that the app's only
+///     window, provided the scene holds only one window of that app too.
+///     Anything less certain is left unpaired.
 fn pair(wanted: &[Wanted], live: &[LiveWindow]) -> Vec<Option<usize>> {
     let mut taken = vec![false; live.len()];
     let mut assigned = vec![None; wanted.len()];
@@ -271,39 +294,48 @@ fn pair(wanted: &[Wanted], live: &[LiveWindow]) -> Vec<Option<usize>> {
                 .title_contains
                 .map_or(true, |t| w.caption.to_lowercase().contains(&t.to_lowercase()))
     };
-    // How far a live window is from where the wanted one was saved; smaller is
-    // a better guess. Another monitor counts as further than anything on the same one.
-    let distance = |want: &Wanted, w: &LiveWindow| -> f64 {
-        let Some((output, x, y, width, height)) = want.place else { return 0.0 };
-        let elsewhere = if w.output.as_deref() == output { 0.0 } else { 1e9 };
-        elsewhere + (w.x - x).abs() + (w.y - y).abs() + (w.width - width).abs() + (w.height - height).abs()
-    };
 
-    for pass in 0..3 {
-        for (i, want) in wanted.iter().enumerate() {
-            if assigned[i].is_some() {
-                continue;
-            }
-            let mut candidates = live.iter().enumerate().filter(|(j, w)| {
-                !taken[*j]
-                    && eligible(want, w)
-                    && match pass {
-                        0 => want.id == Some(w.id.as_str()),
-                        1 => w.caption == want.caption,
-                        _ => true,
-                    }
-            });
-            let hit = if pass < 2 {
-                candidates.next()
-            } else {
-                // `min_by` keeps the first of equals, so with no saved place
-                // this is still "in order".
-                candidates.min_by(|a, b| distance(want, a.1).total_cmp(&distance(want, b.1)))
-            };
-            if let Some((j, _)) = hit {
-                taken[j] = true;
-                assigned[i] = Some(j);
-            }
+    for (i, want) in wanted.iter().enumerate() {
+        let hit = live.iter().position(|w| want.id == Some(w.id.as_str()) && eligible(want, w));
+        if let Some(j) = hit.filter(|j| !taken[*j]) {
+            taken[j] = true;
+            assigned[i] = Some(j);
+        }
+    }
+
+    // Saved windows that may still be looked for by other means.
+    let closed = |want: &Wanted| {
+        want.id.is_some()
+            && want.pid.is_some_and(|pid| pid > 0 && live.iter().any(|w| w.pid == pid && eligible(want, w)))
+    };
+    let open_question: Vec<usize> =
+        (0..wanted.len()).filter(|&i| assigned[i].is_none() && !closed(&wanted[i])).collect();
+
+    for &i in &open_question {
+        let want = &wanted[i];
+        let hit = live
+            .iter()
+            .enumerate()
+            .find(|(j, w)| !taken[*j] && eligible(want, w) && w.caption == want.caption);
+        if let Some((j, _)) = hit {
+            taken[j] = true;
+            assigned[i] = Some(j);
+        }
+    }
+
+    for &i in &open_question {
+        if assigned[i].is_some() {
+            continue;
+        }
+        let want = &wanted[i];
+        let rivals = open_question
+            .iter()
+            .filter(|&&k| assigned[k].is_none() && wanted[k].class.eq_ignore_ascii_case(want.class))
+            .count();
+        let mut candidates = live.iter().enumerate().filter(|(j, w)| !taken[*j] && eligible(want, w));
+        if let (1, Some((j, _)), None) = (rivals, candidates.next(), candidates.next()) {
+            taken[j] = true;
+            assigned[i] = Some(j);
         }
     }
     assigned
@@ -315,10 +347,10 @@ pub fn resolve_windows(targets: &[WindowTarget], live: &[LiveWindow]) -> Vec<Opt
         .iter()
         .map(|t| Wanted {
             id: t.id.as_deref(),
+            pid: t.pid,
             class: &t.class,
             caption: &t.caption,
             title_contains: None,
-            place: None,
         })
         .collect();
     pair(&wanted, live)
@@ -392,16 +424,19 @@ mod tests {
     }
 
     #[test]
-    fn targets_resolve_to_their_own_window_even_after_a_retitle() {
+    fn targets_without_an_id_resolve_by_title_or_not_at_all() {
         let targets = [
-            WindowTarget { class: "Firefox".into(), caption: "Mail".into(), id: None },
-            WindowTarget { class: "gimp".into(), caption: String::new(), id: None },
+            WindowTarget { class: "Firefox".into(), caption: "Mail".into(), id: None, pid: None },
+            WindowTarget { class: "gimp".into(), caption: String::new(), id: None, pid: None },
         ];
         let windows = [live("a", "firefox", "News"), live("b", "firefox", "Mail"), live("c", "discord", "Chat")];
         assert_eq!(resolve_windows(&targets, &windows), vec![Some(1), None]);
-        // "Mail" was retitled: the target falls back to the first window of the app.
+        // "Mail" was retitled and the app has two windows: which one it was
+        // can't be known, so neither is taken.
         let windows = [live("a", "firefox", "News"), live("b", "firefox", "Inbox")];
-        assert_eq!(resolve_windows(&targets[..1], &windows), vec![Some(0)]);
+        assert_eq!(resolve_windows(&targets[..1], &windows), vec![None]);
+        // With a single window of the app there is no doubt.
+        assert_eq!(resolve_windows(&targets[..1], &windows[1..]), vec![Some(0)]);
     }
 
     #[test]
@@ -423,39 +458,64 @@ mod tests {
 
     #[test]
     fn a_browser_window_is_found_again_after_its_showing_tab_changes() {
-        // Two browser windows. The scene saved the one on DP-1 while it showed "Kick".
+        // Two browser windows. The scene saved the one that showed "Kick".
         let mut kick = live("w1", "firefox", "Kick — Mozilla Firefox");
-        kick.output = Some("DP-1".into());
-        kick.x = 2649.0;
+        kick.pid = 500;
         let mut reddit = live("w2", "firefox", "reddit — Mozilla Firefox");
-        reddit.output = Some("DP-2".into());
-        let mut scene = scene_of(&snap(vec![kick.clone()], 0.0));
+        reddit.pid = 500;
+        let scene = scene_of(&snap(vec![kick.clone()], 0.0));
 
         // It now shows another tab, so its title no longer matches, and the
         // other window comes first in the list. The id still says which it is.
         kick.caption = "Twitch — Mozilla Firefox".into();
-        let now = [reddit.clone(), kick.clone()];
-        assert_eq!(scene.pair_windows(&now), vec![Some(1)]);
+        assert_eq!(scene.pair_windows(&[reddit, kick]), vec![Some(1)]);
+    }
 
-        // A scene saved before ids were stored: the window on the saved
-        // monitor, where the saved one sat, is the better guess.
-        scene.windows[0].id = None;
-        assert_eq!(scene.pair_windows(&now), vec![Some(1)]);
+    #[test]
+    fn a_closed_window_is_dropped_not_replaced() {
+        let mut saved = live("w1", "firefox", "Kick — Mozilla Firefox");
+        saved.pid = 500;
+        let scene = scene_of(&snap(vec![saved], 0.0));
 
-        // The browser was restarted (new ids) and both titles differ: still
-        // the one sitting where the saved window was.
-        scene.windows[0].id = Some("gone".into());
-        assert_eq!(scene.pair_windows(&now), vec![Some(1)]);
+        // The saved window was closed. The browser is still running (same
+        // process) with another window: that one is not the scene's.
+        let mut other = live("w2", "firefox", "reddit — Mozilla Firefox");
+        other.pid = 500;
+        assert_eq!(scene.pair_windows(&[other.clone()]), vec![None]);
+        // Not even when it happens to show the same page as the closed one did.
+        other.caption = "Kick — Mozilla Firefox".into();
+        assert_eq!(scene.pair_windows(&[other]), vec![None]);
+    }
 
-        // A title match outranks position: the roles survive a restart even
-        // if the windows have been moved around.
-        let mut moved = kick.clone();
-        moved.caption = "Kick — Mozilla Firefox".into();
-        moved.output = Some("DP-2".into());
-        let mut other = reddit.clone();
-        other.output = Some("DP-1".into());
-        other.x = 2649.0;
-        assert_eq!(scene.pair_windows(&[other, moved]), vec![Some(1)]);
+    #[test]
+    fn after_an_app_restart_only_a_sure_match_is_taken() {
+        let mut saved = live("w1", "firefox", "Kick — Mozilla Firefox");
+        saved.pid = 500;
+        let scene = scene_of(&snap(vec![saved], 0.0));
+        // Restarted: new process, new window ids.
+        let window = |id: &str, title: &str| {
+            let mut w = live(id, "firefox", title);
+            w.pid = 900;
+            w
+        };
+
+        // Its only window is the saved one, whatever it shows now.
+        assert_eq!(scene.pair_windows(&[window("n1", "Twitch — Mozilla Firefox")]), vec![Some(0)]);
+        // With two windows, the one with the saved title.
+        let two = [window("n1", "reddit — Mozilla Firefox"), window("n2", "Kick — Mozilla Firefox")];
+        assert_eq!(scene.pair_windows(&two), vec![Some(1)]);
+        // With two windows and no title to go by, neither.
+        let two = [window("n1", "reddit — Mozilla Firefox"), window("n2", "Twitch — Mozilla Firefox")];
+        assert_eq!(scene.pair_windows(&two), vec![None]);
+    }
+
+    #[test]
+    fn two_saved_windows_never_compete_for_one_leftover() {
+        // The scene held two windows of an app; after a restart one window
+        // with a new title is open. It could be either, so it is neither.
+        let before = snap(vec![live("a", "konsole", "build"), live("b", "konsole", "logs")], 0.0);
+        let scene = scene_of(&before);
+        assert_eq!(scene.pair_windows(&[live("z", "konsole", "~ : bash")]), vec![None, None]);
     }
 
     #[test]

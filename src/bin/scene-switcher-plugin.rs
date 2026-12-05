@@ -484,6 +484,7 @@ async fn send_inventory(instance: &Instance, targets: Targets) {
                 "firefox": open.browser_connected,
                 "windows": open.windows.iter().enumerate().map(|(i, w)| json!({
                     "id": w.id,
+                    "pid": (w.pid > 0).then_some(w.pid),
                     "class": w.class,
                     "caption": w.caption,
                     "target": windows.iter().position(|r| *r == Some(i)),

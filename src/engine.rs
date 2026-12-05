@@ -191,7 +191,7 @@ impl Engine {
         let streams = if wants_audio { self.streams(&mut report) } else { Vec::new() };
         for (saved, pair) in scene.windows.iter().zip(&pairs) {
             let Some(j) = *pair else {
-                report.skipped.push(format!("not running: {}", label(&saved.caption, &saved.class)));
+                report.skipped.push(format!("window not open: {}", label(&saved.caption, &saved.class)));
                 continue;
             };
             let live = audio::owned_by(&streams, snap.windows[j].pid);
@@ -447,11 +447,7 @@ impl Engine {
                 popouts.extend(browser.map(|b| (b, w.clone())));
                 continue;
             }
-            targets.windows.push(scene::WindowTarget {
-                class: w.class.clone(),
-                caption: w.caption.clone(),
-                id: Some(w.id.clone()),
-            });
+            targets.windows.push(scene::WindowTarget::of(w));
             // The browser window is recognised by its title, which leads with its showing tab's.
             let showing = tabs.iter().find(|t| {
                 Some(t.browser) == browser && t.active && !t.title.is_empty() && w.caption.starts_with(&t.title)

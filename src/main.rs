@@ -132,7 +132,7 @@ fn capture(name: &str, windows: &[String], all: bool, tab_selectors: &[String], 
     // Turn what was typed into concrete targets among what is open right now.
     let mut targets = Targets::default();
     let mut add_window = |w: &scene_switcher::kwin::LiveWindow| {
-        let target = WindowTarget { class: w.class.clone(), caption: w.caption.clone(), id: Some(w.id.clone()) };
+        let target = WindowTarget::of(w);
         if !targets.windows.contains(&target) {
             targets.windows.push(target);
         }
