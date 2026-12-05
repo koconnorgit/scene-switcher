@@ -55,7 +55,7 @@ Needed only for browser tabs. Install [OpenDeck Link](https://github.com/koconno
 ### Scene
 
 - **Tap** to recall the scene.
-- **Hold** for 1 second to choose what the scene covers. The key turns blue. Click the windows you want: on screen, in the taskbar, or in a taskbar hover preview. Each click toggles a window; chosen windows dim, and a panel in the corner of the screen lists what is selected, or says that nothing is. **Press the key again** to store.
+- **Hold** for 1 second to choose what the scene covers. The key turns blue. Click the windows you want: on screen, in the taskbar, or in a taskbar hover preview. Each click toggles a window; chosen windows stay solid while the rest fade, and a panel in the corner of the screen lists what is selected, or says that nothing is. **Press the key again** to store.
 - Hold and then press, without clicking anything, to store the same windows again in their current state.
 - Pressing another Scene key or the Clear key, or waiting 60 seconds, backs out without storing.
 

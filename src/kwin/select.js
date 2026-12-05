@@ -11,10 +11,15 @@
     p.selected.forEach(id => { selected[id] = true; });
     p.minimized.forEach(id => { wasMinimized[id] = true; });
 
-    // Selected windows are dimmed so the selection is visible on screen.
-    workspace.windowList().forEach(w => {
-        if (selected[w.internalId.toString()]) w.opacity = p.dim;
-    });
+    // Windows outside the selection are faded and the selected ones stay
+    // solid, so the selection is visible on screen.
+    function paint(w) {
+        if (!w || !w.normalWindow) return;
+        w.opacity = selected[w.internalId.toString()] ? 1.0 : p.dim;
+    }
+    workspace.windowList().forEach(paint);
+    // A window that opens while picking starts out unselected, so faded.
+    workspace.windowAdded.connect(paint);
 
     // Set while we change focus or minimize ourselves: KWin answers those by
     // activating some other window, which is not the user picking it.
@@ -25,7 +30,7 @@
         try {
             const id = w.internalId.toString();
             selected[id] = !selected[id];
-            w.opacity = selected[id] ? p.dim : 1.0;
+            paint(w);
             // With no window active, the next click on any window, even this
             // one, counts as a fresh activation.
             workspace.activeWindow = null;

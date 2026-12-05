@@ -106,6 +106,13 @@ PlasmaCore.Window {
             panel.y = screen.geometry.y + margin;
         }
 
+        // Windows outside the selection are faded and the selected ones stay
+        // solid, so the selection is visible on the windows too.
+        function paint(w) {
+            if (!w || !w.normalWindow || isPanel(w)) return;
+            w.opacity = selected[w.internalId.toString()] ? 1.0 : cfg.dim;
+        }
+
         function toggle(w) {
             if (busy || !w || !w.normalWindow || isPanel(w)) return;
             busy = true;
@@ -113,7 +120,7 @@ PlasmaCore.Window {
                 const id = w.internalId.toString();
                 selected[id] = !selected[id];
                 if (selected[id]) addRow(w); else removeRow(id);
-                w.opacity = selected[id] ? cfg.dim : 1.0;
+                paint(w);
                 // With no window active, the next click on any window, even
                 // this one, counts as a fresh activation.
                 Workspace.activeWindow = null;
@@ -130,6 +137,10 @@ PlasmaCore.Window {
             target: Workspace
             function onWindowActivated(window) {
                 content.toggle(window);
+            }
+            // A window that opens while picking starts out unselected, so faded.
+            function onWindowAdded(window) {
+                content.paint(window);
             }
         }
 
@@ -206,14 +217,13 @@ PlasmaCore.Window {
 
         Component.onCompleted: {
             cfg.minimized.forEach(id => { wasMinimized[id] = true; });
-            // Selected windows are dimmed so the selection is visible on them too.
             for (const id of cfg.selected) {
                 const w = find(id);
                 if (!w) continue;
                 selected[id] = true;
                 addRow(w);
-                w.opacity = cfg.dim;
             }
+            Workspace.windows.forEach(paint);
             busy = true;
             Workspace.activeWindow = null;
             busy = false;

@@ -1,4 +1,4 @@
-// Ends selection mode: undoes the dimming and puts stacking order, minimized
+// Ends selection mode: undoes the fading and puts stacking order, minimized
 // windows and keyboard focus back the way they were before it started.
 (function () {
     function send(o) {
