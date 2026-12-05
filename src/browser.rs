@@ -40,6 +40,10 @@ pub struct Tab {
     /// The browser's own id for the window holding the tab.
     #[serde(default)]
     pub window_id: i64,
+    /// Position in its window's tab strip. Missing from an OpenDeck Link too
+    /// old to report it.
+    #[serde(default)]
+    pub index: Option<i64>,
     pub url: String,
     pub title: String,
     pub active: bool,

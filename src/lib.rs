@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod browser;
 pub mod engine;
+pub mod homes;
 pub mod keys;
 pub mod kwin;
 pub mod pip;

@@ -209,12 +209,17 @@ fn levels(levels: impl Iterator<Item = StreamLevel>) -> String {
 }
 
 fn recall(name: &str) -> Result<()> {
-    let scene = Scene::load(name)?;
+    let mut scene = Scene::load(name)?;
     let report = Engine::new()?.recall(&scene)?;
     println!(
-        "Restored {} window(s), {} video(s), {} audio level(s)",
-        report.windows, report.videos, report.audio
+        "Restored {} window(s), {} moved tab(s), {} video(s), {} audio level(s)",
+        report.windows, report.tabs, report.videos, report.audio
     );
+    // A window opened to hold the scene's tabs again is the scene's window from now on.
+    if !report.adopted.is_empty() {
+        report.adopted.iter().for_each(|a| scene.rebind(a.slot, &a.id));
+        scene.save()?;
+    }
     report.skipped.iter().for_each(|s| println!("  skipped, {s}"));
     if !report.problems.is_empty() {
         report.problems.iter().for_each(|p| println!("  failed: {p}"));

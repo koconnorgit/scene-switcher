@@ -2,12 +2,13 @@
 //! keeping open between operations (KWin, the virtual keyboard).
 
 use crate::audio::{self, SavedStream, Stream, StreamLevel};
-use crate::browser::{self, Tab};
+use crate::browser::{self, Browser, Tab};
+use crate::homes::Homes;
 use crate::keys::Keyboard;
 use crate::kwin::{KWin, LiveWindow, SelectionPanel};
 use crate::pip::{is_pip_window, Pip, PIP_TITLE};
 use crate::scene::{self, SavedAudio, SavedPip, SavedTab, SavedWindow, Scene, Targets};
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use serde_json::json;
 
 pub struct Engine {
@@ -34,15 +35,27 @@ pub struct Report {
     pub windows: usize,
     pub videos: usize,
     pub audio: usize,
+    /// Tabs moved back into the browser window the scene has them in.
+    pub tabs: usize,
+    /// Windows now standing in for saved windows that had been closed. The
+    /// caller should [`Scene::rebind`] its copy of the scene to them.
+    pub adopted: Vec<Adopted>,
     /// Parts of the scene that are not open right now.
     pub skipped: Vec<String>,
     /// Parts that are open but could not be restored.
     pub problems: Vec<String>,
 }
 
+/// Saved window `slot` of the scene is now the window with this id.
+#[derive(Debug, Clone)]
+pub struct Adopted {
+    pub slot: usize,
+    pub id: String,
+}
+
 impl Report {
     pub fn restored(&self) -> usize {
-        self.windows + self.videos + self.audio
+        self.windows + self.videos + self.audio + self.tabs
     }
 }
 
@@ -83,11 +96,27 @@ impl Engine {
 
         let urls: Vec<&str> = targets.tabs.iter().map(|t| t.url.as_str()).collect();
         let matched = scene::match_tabs(&urls, &live_tabs);
+        // Which window holds each tab, so that recall can put it back there.
+        // An OpenDeck Link too old to say fails on the first ask; then the
+        // tabs are stored without it, as they used to be.
+        let mut homes = Homes::load();
+        let mut tab_homes: Vec<Option<String>> = Vec::new();
+        let mut can_ask = true;
+        for tab in matched.iter().map(|i| i.map(|i| &live_tabs[i])) {
+            let home = tab.filter(|_| can_ask).and_then(|tab| {
+                let asked =
+                    homes.desktop_window(&mut self.kwin, &mut browsers, tab.browser, tab.window_id);
+                can_ask = asked.is_ok();
+                asked.ok().flatten()
+            });
+            tab_homes.push(home);
+        }
+
         let mut tabs = Vec::new();
         let mut tab_audio = Vec::new();
         {
             let mut pip = Pip::new(&mut self.kwin, &mut browsers, &mut self.keyboard);
-            for (target, live_index) in targets.tabs.iter().zip(&matched) {
+            for ((target, live_index), home) in targets.tabs.iter().zip(&matched).zip(tab_homes) {
                 let Some(tab) = live_index.map(|i| &live_tabs[i]) else {
                     skipped.push(format!("tab not open: {}", label(&target.title, &target.url)));
                     continue;
@@ -115,6 +144,8 @@ impl Engine {
                         height: w.height,
                         output: w.output,
                     }),
+                    index: home.as_ref().and(tab.index),
+                    home,
                 });
             }
         }
@@ -173,7 +204,17 @@ impl Engine {
         // browser's window class, so left in they could be mistaken for one of
         // its ordinary windows and have that window's placement applied.
         snap.windows.retain(|w| !is_pip_window(w));
-        let pairs = scene.pair_windows(&snap.windows);
+        let mut pairs = scene.pair_windows(&snap.windows);
+        // A window opened to hold the scene's tabs again stands in for the
+        // closed one they were stored in.
+        for adopted in &report.adopted {
+            let live = snap.windows.iter().position(|w| w.id == adopted.id);
+            if let (Some(None), Some(j)) = (pairs.get(adopted.slot), live) {
+                if !pairs.contains(&Some(j)) {
+                    pairs[adopted.slot] = Some(j);
+                }
+            }
+        }
         let mut placements = scene.plan(&snap, &pairs);
         report.windows = placements.len();
         placements.extend(
@@ -209,7 +250,7 @@ impl Engine {
         report: &mut Report,
         pip_placements: &mut Vec<(&'s SavedPip, String)>,
     ) -> Result<()> {
-        let live = browser::list_tabs(browsers)?;
+        let mut live = browser::list_tabs(browsers)?;
         let pids: Vec<i64> = browsers.iter().map(|b| b.pid).collect();
         let level_of = |streams: &[Stream], tab: &Tab| -> Option<StreamLevel> {
             audio::for_tab(streams, pids[tab.browser], &tab.title).first().map(|s| s.level)
@@ -220,6 +261,9 @@ impl Engine {
         let urls: Vec<&str> = scene.tabs.iter().map(|t| t.url.as_str()).collect();
         let matched = scene::match_tabs(&urls, &live);
         let streams_before = self.streams(report);
+        // Tabs go back to their windows first: a video is popped out of the
+        // window its tab is in.
+        self.rehome_tabs(scene, browsers, &mut live, &matched, report);
         for (saved, live_index) in scene.tabs.iter().zip(&matched) {
             let Some(tab) = live_index.map(|i| &live[i]) else {
                 report.skipped.push(format!("tab not open: {}", label(&saved.title, &saved.url)));
@@ -283,6 +327,133 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Move the scene's tabs back into the browser windows that held them.
+    /// `matched[i]` is the open tab (in `live`) that is the scene's tab `i`.
+    ///
+    /// A tab whose window has been closed gets a new window, which then
+    /// stands in for the closed one: the one case where a closed window is
+    /// replaced (see `scene::pair`). It is only done for a window the scene
+    /// stores and whose browser is still the same process, so that the
+    /// window is known to be closed rather than merely unrecognised.
+    fn rehome_tabs(
+        &mut self,
+        scene: &Scene,
+        browsers: &mut [Browser],
+        live: &mut [Tab],
+        matched: &[Option<usize>],
+        report: &mut Report,
+    ) {
+        let mut order: Vec<(usize, usize)> = scene
+            .tabs
+            .iter()
+            .zip(matched)
+            .enumerate()
+            .filter_map(|(i, (tab, open))| tab.home.as_ref().and(*open).map(|j| (i, j)))
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        // Left to right, so that each lands where it was among the others.
+        order.sort_by_key(|&(i, _)| scene.tabs[i].index.unwrap_or(i64::MAX));
+
+        let windows: Vec<LiveWindow> = match self.kwin.snapshot() {
+            Ok(snap) => snap.windows.into_iter().filter(|w| !is_pip_window(w)).collect(),
+            Err(e) => return report.problems.push(format!("moving tabs: {e}")),
+        };
+        let pairs = scene.pair_windows(&windows);
+        let mut homes = Homes::load();
+        let mut opened = false;
+
+        for (i, j) in order {
+            let saved = &scene.tabs[i];
+            let home = saved.home.as_deref().unwrap_or_default();
+            let (b, tab_id, from) = (live[j].browser, live[j].id, live[j].window_id);
+            let slot = scene.windows.iter().position(|w| w.id.as_deref() == Some(home));
+            // The open window the tab belongs in.
+            let target = match slot {
+                Some(s) => report
+                    .adopted
+                    .iter()
+                    .find(|a| a.slot == s)
+                    .map(|a| a.id.clone())
+                    .or_else(|| pairs[s].map(|k| windows[k].id.clone())),
+                None => windows.iter().find(|w| w.id == home).map(|w| w.id.clone()),
+            };
+
+            let outcome = (|| -> Result<()> {
+                let current = homes.desktop_window(&mut self.kwin, browsers, b, from)?;
+                if let Some(target) = target {
+                    if current.as_deref() == Some(target.as_str()) {
+                        return Ok(());
+                    }
+                    // Not found among this browser's windows: it is another browser's.
+                    let Some(to) = homes.browser_window(&mut self.kwin, browsers, live, b, &target)?
+                    else {
+                        return Ok(());
+                    };
+                    let room = live.iter().filter(|t| t.browser == b && t.window_id == to).count();
+                    let index = saved.index.map_or(-1, |at| at.min(room as i64));
+                    browsers[b].request(
+                        "move_tab",
+                        json!({ "tab_id": tab_id, "window_id": to, "index": index }),
+                    )?;
+                    live[j].window_id = to;
+                    live[j].active = false;
+                    report.tabs += 1;
+                    return Ok(());
+                }
+
+                // Its window is gone. Without a stored window there is no
+                // saying where a new one would go, so the tab stays put.
+                let Some(s) = slot else { return Ok(()) };
+                if scene.windows[s].pid != Some(browsers[b].pid) {
+                    return Ok(());
+                }
+                // A window holding nothing but tabs bound for the closed one
+                // (the one opened on an earlier recall, say) already is what a
+                // new window would be.
+                let bound_here = |k: usize| {
+                    scene.tabs.iter().zip(matched).any(|(t, open)| *open == Some(k) && t.home.as_deref() == Some(home))
+                };
+                let only_these = live
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.browser == b && t.window_id == from)
+                    .all(|(k, _)| bound_here(k));
+                let spoken_for = |id: &str| {
+                    pairs.iter().flatten().any(|&k| windows[k].id == id)
+                        || report.adopted.iter().any(|a| a.id == id)
+                };
+                let id = match current {
+                    Some(id) if only_these && !spoken_for(&id) => id,
+                    _ => {
+                        let reply = browsers[b].request("open_window", json!({ "tab_id": tab_id }))?;
+                        let to = reply["window_id"]
+                            .as_i64()
+                            .ok_or_else(|| anyhow!("Firefox did not say which window it opened"))?;
+                        live[j].window_id = to;
+                        live[j].active = true;
+                        report.tabs += 1;
+                        opened = true;
+                        homes
+                            .desktop_window(&mut self.kwin, browsers, b, to)?
+                            .ok_or_else(|| anyhow!("could not find the window opened for it"))?
+                    }
+                };
+                report.adopted.push(Adopted { slot: s, id });
+                Ok(())
+            })();
+            if let Err(e) = outcome {
+                report.problems.push(format!("moving tab {}: {e}", label(&saved.title, &saved.url)));
+            }
+        }
+
+        // A new window takes focus; give it back.
+        if let (true, Some(active)) = (opened, windows.iter().find(|w| w.active)) {
+            let _ = self.kwin.activate(&active.id);
+        }
     }
 
     fn streams(&self, report: &mut Report) -> Vec<Stream> {

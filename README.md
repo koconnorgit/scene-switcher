@@ -5,7 +5,7 @@ Store and recall desktop scenes on KDE Plasma (Wayland) from a Stream Deck: wher
 A scene covers the windows and browser tabs you choose. Recalling it puts each one back:
 
 - **Windows**: position, size, monitor, virtual desktop, minimized / maximized / fullscreen state and stacking order.
-- **Browser tabs** (Firefox): whether the video is popped out into Picture-in-Picture and where that window sits, and which tab is showing.
+- **Browser tabs** (Firefox): which window the tab is in, whether the video is popped out into Picture-in-Picture and where that window sits, and which tab is showing.
 - **Audio**: the PipeWire stream volume and mute of every window and tab in the scene.
 
 Anything not in the scene is left alone, and anything in the scene that isn't open is skipped.
@@ -48,7 +48,7 @@ OpenDeck only refreshes its action list on start, so new actions need a restart 
 
 ### Browser tabs
 
-Needed only for browser tabs. Install [OpenDeck Link](https://github.com/koconnorgit/opendeck-link) (its `install.sh`, then load its extension in Firefox). `scene-switcher tabs` lists your tabs once it is connected.
+Needed only for browser tabs. Install [OpenDeck Link](https://github.com/koconnorgit/opendeck-link) (its `install.sh`, then load its extension in Firefox). `scene-switcher tabs` lists your tabs once it is connected. Moving tabs back to their windows needs OpenDeck Link 0.4.0 or newer; with an older one tabs stay in whatever window they are in.
 
 ## Using the Stream Deck keys
 
@@ -96,6 +96,7 @@ Command-line scenes are JSON files in `~/.config/scene-switcher/scenes/`. They a
 - **Windows.** Wayland does not let an application move other applications' windows, so each operation loads a short script into KWin over D-Bus. The script does the work inside the compositor and calls back with the result.
 - **Finding a window again.** A scene remembers each window by the window manager's id for it, which lasts as long as the window is open, so a browser window is still recognised after its title changes with its tab. If that window has been closed while its app keeps running, nothing stands in for it: whatever the scene held for it is dropped. Only when the app itself has been restarted are its new windows considered, and then only on a sure match (the same title, or the app's single window).
 - **Picking windows.** While a key is picking, a KWin script toggles every window that becomes active, then clears the active window so that the next click on any window counts again. The same script draws the panel that lists the selection; if Plasma's QML components are missing it falls back to a version without the panel. Afterwards focus, stacking order and minimized windows are put back.
+- **Tabs between windows.** A scene remembers which browser window each of its tabs was in, and recall moves a tab that has since been dragged elsewhere back there, to the same place in the tab strip. Firefox and the window manager each have their own id for a window, so the two are linked by having Firefox prefix the window's title with a token for a moment. If the tab's window has been closed (dragging its last tab away closes it), recall opens a new window for the tab and treats it as the stored one, putting it where that one sat. This is the one case where a closed window is replaced, and it applies only to windows the scene stores.
 - **Tabs.** Tab state comes from OpenDeck Link: the tool connects to the socket its helper opens for each Firefox process in `$XDG_RUNTIME_DIR/opendeck-link/`.
 - **Picture-in-Picture.** Firefox has no API to pop a video out, for pages or for extensions. The tool focuses the tab and presses Firefox's own shortcut (Ctrl+Shift+]) from a virtual keyboard, and closes the pop-out window to pop a video back in. Pop-out windows don't say which tab they belong to, so the tool remembers the ones it opened and identifies others by toggling them once.
 - **Audio.** Levels are read and set per PipeWire stream. A tab's stream is found by the Firefox process and the tab's title; an application's streams by its process and its helper processes. Popping a video in or out never changes its level. Firefox's own tab mute is left alone unless the tab really was tab-muted when the scene was stored.
@@ -106,6 +107,7 @@ Command-line scenes are JSON files in `~/.config/scene-switcher/scenes/`. They a
 - Firefox only, and its pop-out windows are recognised by the English title "Picture-in-Picture".
 - The Picture-in-Picture shortcut is sent as a US-layout key, and briefly takes keyboard focus.
 - Tabs are remembered by address, so a scene covering one stream does not follow you to another.
+- Only tabs the scene covers are moved between windows. A silent tab dragged to another window stays there unless it was ticked in the key's settings.
 - Clicking inside a window while picking still reaches the application; click the title bar or the taskbar entry instead.
 - A popped-out video that is paused is not recognised when picked, because its tab isn't playing audio.
 - A window that is minimized at recall time gets its position back but not its size.

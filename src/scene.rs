@@ -136,6 +136,13 @@ pub struct SavedTab {
     pub active: bool,
     /// Where the video's pop-out window sat, if the video was popped out.
     pub pip: Option<SavedPip>,
+    /// The browser window that held the tab, by the window manager's id for
+    /// it. Recall moves the tab back there. `None` when it wasn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// The tab's position in that window's tab strip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +210,16 @@ impl Scene {
             })
             .collect();
         pair(&wanted, live)
+    }
+
+    /// Hold `id` to be saved window `slot` from now on, in place of a window
+    /// that has been closed: see [`pair`] for when that is allowed.
+    pub fn rebind(&mut self, slot: usize, id: &str) {
+        let Some(window) = self.windows.get_mut(slot) else { return };
+        let old = window.id.replace(id.to_string());
+        if old.is_some() {
+            self.tabs.iter_mut().filter(|t| t.home == old).for_each(|t| t.home = Some(id.to_string()));
+        }
     }
 
     /// Placements for the paired windows, ordered bottom-to-top so that
@@ -285,6 +302,11 @@ struct Wanted<'a> {
 ///     is then the one with the same title, or failing that the app's only
 ///     window, provided the scene holds only one window of that app too.
 ///     Anything less certain is left unpaired.
+///
+/// One exception to 2 is made outside this function (user decision
+/// 2026-12-05): a browser window that was closed, and that held tabs the scene
+/// covers, is opened again by recall to put those tabs back in, and that new
+/// window stands in for the saved one. See `Engine::rehome_tabs`.
 fn pair(wanted: &[Wanted], live: &[LiveWindow]) -> Vec<Option<usize>> {
     let mut taken = vec![false; live.len()];
     let mut assigned = vec![None; wanted.len()];
@@ -488,6 +510,26 @@ mod tests {
     }
 
     #[test]
+    fn rebinding_a_window_takes_its_tabs_along() {
+        let mut scene = scene_of(&snap(vec![live("w1", "firefox", "Kick"), live("w2", "firefox", "Mail")], 0.0));
+        let tab = |home: &str| SavedTab {
+            url: String::new(),
+            title: String::new(),
+            active: false,
+            pip: None,
+            home: Some(home.into()),
+            index: Some(0),
+        };
+        scene.tabs = vec![tab("w1"), tab("w2")];
+        scene.rebind(0, "w9");
+        assert_eq!(scene.windows[0].id.as_deref(), Some("w9"));
+        assert_eq!(scene.tabs[0].home.as_deref(), Some("w9"));
+        assert_eq!(scene.tabs[1].home.as_deref(), Some("w2"));
+        // The new window is then found like any other.
+        assert_eq!(scene.pair_windows(&[live("w9", "firefox", "Kick")]), vec![Some(0), None]);
+    }
+
+    #[test]
     fn after_an_app_restart_only_a_sure_match_is_taken() {
         let mut saved = live("w1", "firefox", "Kick — Mozilla Firefox");
         saved.pid = 500;
@@ -524,6 +566,7 @@ mod tests {
             browser: 0,
             id,
             window_id: 0,
+            index: None,
             url: url.into(),
             title: String::new(),
             active: false,

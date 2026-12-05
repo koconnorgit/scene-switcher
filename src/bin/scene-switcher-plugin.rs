@@ -409,13 +409,33 @@ async fn recall(instance: &Instance) {
     match with_engine(move |engine| engine.recall(&scene)).await {
         Ok(report) => {
             println!(
-                "Scene {id}: recalled {} window(s), {} video(s), {} audio level(s); skipped: [{}]; problems: [{}]",
+                "Scene {id}: recalled {} window(s), {} moved tab(s), {} video(s), {} audio level(s); skipped: [{}]; problems: [{}]",
                 report.windows,
+                report.tabs,
                 report.videos,
                 report.audio,
                 report.skipped.join("; "),
                 report.problems.join("; ")
             );
+            // A window opened to hold the scene's tabs again is the scene's
+            // window from now on, for recalling and for storing again.
+            if !report.adopted.is_empty() {
+                let settings = SETTINGS.lock().await.get(id).cloned();
+                if let Some(mut settings) = settings {
+                    if let Some(scene) = settings.scene.as_mut() {
+                        for adopted in &report.adopted {
+                            let old = scene.windows.get(adopted.slot).and_then(|w| w.id.clone());
+                            scene.rebind(adopted.slot, &adopted.id);
+                            for target in settings.targets.windows.iter_mut() {
+                                if old.is_some() && target.id == old {
+                                    target.id = Some(adopted.id.clone());
+                                }
+                            }
+                        }
+                        save(instance, &settings).await;
+                    }
+                }
+            }
             // Things that simply aren't open are skipped quietly, as Volume
             // Memory does; a warning means something open could not be restored,
             // or nothing in the scene was open at all.

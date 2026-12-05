@@ -55,7 +55,7 @@ fn pip_ids(snap: &Snapshot, pid: i64) -> HashSet<String> {
     snap.windows.iter().filter(|w| is_pip(w, pid)).map(|w| w.id.clone()).collect()
 }
 
-fn wait_for<T>(
+pub(crate) fn wait_for<T>(
     kwin: &mut KWin,
     timeout: Duration,
     mut check: impl FnMut(&Snapshot) -> Option<T>,
