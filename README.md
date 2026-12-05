@@ -23,7 +23,7 @@ Browser tabs need [OpenDeck Link](https://github.com/koconnorgit/opendeck-link),
 
 - KDE Plasma 6 on Wayland (window control goes through KWin scripting)
 - PipeWire with the PulseAudio layer, and `pactl` on `PATH`
-- Rust toolchain
+- Rust toolchain, only to build from source
 - OpenDeck, for the Stream Deck keys
 - Firefox with [OpenDeck Link](https://github.com/koconnorgit/opendeck-link), for browser tabs (optional)
 - Write access to `/dev/uinput`, for popping videos out (see [How it works](#how-it-works))
@@ -32,23 +32,35 @@ Developed and tested on Plasma 6.8, Firefox 161 and OpenDeck 2.14.
 
 ## Install
 
-### Stream Deck plugin
-
 ```sh
-./plugin/install.sh
+curl -fsSL https://raw.githubusercontent.com/koconnorgit/scene-switcher/main/plugin/install.sh | sh
 ```
 
-This builds everything and copies the plugin to `~/.config/opendeck/plugins/io.github.koconnorgit.scene-switcher.sdPlugin`. Restart OpenDeck to load it the first time. After later rebuilds, reload it without a restart:
+This downloads the latest release and installs three things, for x86_64 or aarch64 Linux:
 
-```sh
-OpenDeck.AppImage --reload-plugin io.github.koconnorgit.scene-switcher.sdPlugin
-```
+- the plugin, to `~/.config/opendeck/plugins/io.github.koconnorgit.scene-switcher.sdPlugin`
+- the command-line tool, to `~/.local/bin/scene-switcher`
+- the [OpenDeck Link](https://github.com/koconnorgit/opendeck-link) helper, to `~/.local/share/opendeck-link/`, registered with Firefox
 
-OpenDeck only refreshes its action list on start, so new actions need a restart to show up there.
+Then restart OpenDeck to load the plugin. OpenDeck only refreshes its action list on start, so new actions need a restart to show up there.
 
 ### Browser tabs
 
-Needed only for browser tabs. Install [OpenDeck Link](https://github.com/koconnorgit/opendeck-link) (its `install.sh`, then load its extension in Firefox). `scene-switcher tabs` lists your tabs once it is connected. Moving tabs back to their windows needs OpenDeck Link 0.4.0 or newer; with an older one tabs stay in whatever window they are in.
+Needed only for browser tabs. The installer has already set up OpenDeck Link's helper; what is left is its Firefox extension, which Firefox has to be asked to install: open the `.xpi` from OpenDeck Link's [latest release](https://github.com/koconnorgit/opendeck-link/releases/latest). `scene-switcher tabs` lists your tabs once it is connected. Moving tabs back to their windows needs OpenDeck Link 0.4.0 or newer; with an older one tabs stay in whatever window they are in.
+
+### From source
+
+Needs a Rust toolchain. In a checkout:
+
+```sh
+./plugin/install.sh --build
+```
+
+This installs the same three things, with the plugin and the tool built from the checkout. After a rebuild, reload the plugin without restarting OpenDeck:
+
+```sh
+opendeck --reload-plugin io.github.koconnorgit.scene-switcher.sdPlugin
+```
 
 ## Using the Stream Deck keys
 
