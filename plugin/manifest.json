@@ -1,7 +1,7 @@
 {
   "Name": "Scene Switcher",
   "Author": "koconnorgit",
-  "Version": "0.1.0",
+  "Version": "0.1.1",
   "CodePaths": {
     "x86_64-unknown-linux-gnu": "scene-switcher-plugin-x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu": "scene-switcher-plugin-aarch64-unknown-linux-gnu"
