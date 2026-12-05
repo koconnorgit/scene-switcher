@@ -7,7 +7,7 @@
 //! shortcut and watching whether a pop-out appears or disappears.
 
 use crate::browser::{Browser, Tab};
-use crate::host::runtime_dir;
+use crate::browser::runtime_dir;
 use crate::keys::Keyboard;
 use crate::kwin::{KWin, LiveWindow, Placement, Snapshot};
 use anyhow::{anyhow, bail, Result};

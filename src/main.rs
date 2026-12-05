@@ -1,16 +1,10 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use scene_switcher::audio::StreamLevel;
 use scene_switcher::engine::{Captured, Engine};
 use scene_switcher::kwin::KWin;
 use scene_switcher::scene::{self, Scene, TabTarget, Targets, WindowTarget};
-use scene_switcher::{browser, host};
-use serde_json::json;
-use std::path::PathBuf;
-
-/// Name of the native messaging host; must match `HOST` in the extension.
-const HOST_NAME: &str = "scene_switcher";
-const EXTENSION_ID: &str = "scene-switcher@koconnorgit";
+use scene_switcher::browser;
 
 #[derive(Parser)]
 #[command(about = "Save and recall window layouts on KDE Plasma (Wayland)")]
@@ -46,11 +40,6 @@ enum Cmd {
     Recall { name: String },
     /// Show saved scenes
     Scenes,
-    /// Register this program with Firefox so the extension can reach it
-    InstallFirefox,
-    /// Run as the Firefox native messaging host (started by Firefox)
-    #[command(hide = true)]
-    NativeHost,
 }
 
 fn main() -> Result<()> {
@@ -70,8 +59,6 @@ fn main() -> Result<()> {
             names.iter().for_each(|n| println!("{n}"));
             Ok(())
         }
-        Cmd::InstallFirefox => install_firefox(),
-        Cmd::NativeHost => host::run(),
     }
 }
 
@@ -233,42 +220,5 @@ fn recall(name: &str) -> Result<()> {
         report.problems.iter().for_each(|p| println!("  failed: {p}"));
         bail!("{} item(s) could not be restored", report.problems.len());
     }
-    Ok(())
-}
-
-fn install_firefox() -> Result<()> {
-    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
-    let xdg = |var: &str, fallback: &str| {
-        std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home.join(fallback))
-    };
-
-    // Firefox passes its own arguments to the host, so it gets a wrapper that adds ours.
-    let exe = std::env::current_exe()?;
-    let data = xdg("XDG_DATA_HOME", ".local/share").join("scene-switcher");
-    std::fs::create_dir_all(&data)?;
-    let wrapper = data.join("firefox-host");
-    std::fs::write(&wrapper, format!("#!/bin/sh\nexec '{}' native-host\n", exe.display()))?;
-    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-
-    let body = serde_json::to_string_pretty(&json!({
-        "name": HOST_NAME,
-        "description": "Scene Switcher bridge",
-        "path": wrapper,
-        "type": "stdio",
-        "allowed_extensions": [EXTENSION_ID],
-    }))?;
-    // Firefox reads per-user host manifests from ~/.mozilla even when its profiles
-    // live in the XDG config dir (checked on Firefox 161; a ~/.mozilla holding only
-    // this folder does not move the profiles). The XDG copy is for versions that
-    // adopt the newer location.
-    for base in [home.join(".mozilla"), xdg("XDG_CONFIG_HOME", ".config").join("mozilla")] {
-        let dir = base.join("native-messaging-hosts");
-        std::fs::create_dir_all(&dir)?;
-        let manifest = dir.join(format!("{HOST_NAME}.json"));
-        std::fs::write(&manifest, &body)?;
-        println!("Wrote {}", manifest.display());
-    }
-    println!("Wrote {}", wrapper.display());
-    println!("Firefox will start {} when the extension loads.", exe.display());
     Ok(())
 }

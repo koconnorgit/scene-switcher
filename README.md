@@ -10,13 +10,14 @@ A scene covers the windows and browser tabs you choose. Recalling it puts each o
 
 Anything not in the scene is left alone, and anything in the scene that isn't open is skipped.
 
-There are three parts:
+There are two parts:
 
 | Part | What it is |
 |---|---|
 | `scene-switcher` | Command-line tool and the library everything else is built on |
 | `plugin/` + `scene-switcher-plugin` | [OpenDeck](https://github.com/nekename/OpenDeck) plugin with Scene, Clear Scene and Collapse Scenes keys |
-| `extension/` | Firefox extension that lets the tool list, mute and focus tabs |
+
+Browser tabs need [OpenDeck Link](https://github.com/koconnorgit/opendeck-link), a separate Firefox extension that acts as a browser control point for OpenDeck plugins. Everything else works without it.
 
 ## Requirements
 
@@ -24,7 +25,7 @@ There are three parts:
 - PipeWire with the PulseAudio layer, and `pactl` on `PATH`
 - Rust toolchain
 - OpenDeck, for the Stream Deck keys
-- Firefox, for browser tabs (optional)
+- Firefox with [OpenDeck Link](https://github.com/koconnorgit/opendeck-link), for browser tabs (optional)
 - Write access to `/dev/uinput`, for popping videos out (see [How it works](#how-it-works))
 
 Developed and tested on Plasma 6.8, Firefox 161 and OpenDeck 2.14.
@@ -45,18 +46,9 @@ OpenDeck.AppImage --reload-plugin io.github.koconnorgit.scene-switcher.sdPlugin
 
 OpenDeck only refreshes its action list on start, so new actions need a restart to show up there.
 
-### Firefox bridge
+### Browser tabs
 
-Needed only for browser tabs.
-
-```sh
-cargo build --release
-./target/release/scene-switcher install-firefox
-```
-
-This registers the native messaging host with Firefox. Then load the extension from `extension/`: for a trial, open `about:debugging#/runtime/this-firefox` and choose "Load Temporary Add-on"; for a permanent install, sign it (`npm run sign` in `extension/`, with your Mozilla API keys) and install the resulting file.
-
-`scene-switcher tabs` lists your tabs once the two are connected. Run `install-firefox` again if the binary moves.
+Needed only for browser tabs. Install [OpenDeck Link](https://github.com/koconnorgit/opendeck-link) (its `install.sh`, then load its extension in Firefox). `scene-switcher tabs` lists your tabs once it is connected.
 
 ## Using the Stream Deck keys
 
@@ -103,7 +95,7 @@ Command-line scenes are JSON files in `~/.config/scene-switcher/scenes/`. They a
 
 - **Windows.** Wayland does not let an application move other applications' windows, so each operation loads a short script into KWin over D-Bus. The script does the work inside the compositor and calls back with the result.
 - **Picking windows.** While a key is picking, a KWin script toggles every window that becomes active, then clears the active window so that the next click on any window counts again. Afterwards focus, stacking order and minimized windows are put back.
-- **Tabs.** The extension talks to a native messaging host, which the tool reaches over a Unix socket in `$XDG_RUNTIME_DIR/scene-switcher/`. Other programs can use the same socket: sending `{"op":"subscribe"}` on a connection makes the host pass on the extension's tab events (address, title, audible and mute changes, each stamped with the time the browser reported it). [Stream Mixer](https://github.com/koconnorgit/opendeck-stream-mixer) uses this to tell which audio stream belongs to which tab.
+- **Tabs.** Tab state comes from OpenDeck Link: the tool connects to the socket its helper opens for each Firefox process in `$XDG_RUNTIME_DIR/opendeck-link/`.
 - **Picture-in-Picture.** Firefox has no API to pop a video out, for pages or for extensions. The tool focuses the tab and presses Firefox's own shortcut (Ctrl+Shift+]) from a virtual keyboard, and closes the pop-out window to pop a video back in. Pop-out windows don't say which tab they belong to, so the tool remembers the ones it opened and identifies others by toggling them once.
 - **Audio.** Levels are read and set per PipeWire stream. A tab's stream is found by the Firefox process and the tab's title; an application's streams by its process and its helper processes. Popping a video in or out never changes its level. Firefox's own tab mute is left alone unless the tab really was tab-muted when the scene was stored.
 
