@@ -88,7 +88,7 @@ jobs:
         run: |
           dir="$PLUGIN.sdPlugin"
           mkdir -p "dist/$dir"
-          cp plugin/manifest.json plugin/*.html "dist/$dir/"
+          cp plugin/manifest.json plugin/*.html LICENSE "dist/$dir/"
           cp -r plugin/img "dist/$dir/"
           cp out/scene-switcher-plugin-* "dist/$dir/"
           chmod +x "dist/$dir"/scene-switcher-plugin-* out/scene-switcher-*

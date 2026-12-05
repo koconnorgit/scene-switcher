@@ -68,7 +68,7 @@ if $BUILD; then
     cd "$(dirname "$0")/.."
     cargo build --release
     mkdir -p "$TMP/plugin"
-    cp plugin/manifest.json plugin/*.html "$TMP/plugin/"
+    cp plugin/manifest.json plugin/*.html LICENSE "$TMP/plugin/"
     cp -r plugin/img "$TMP/plugin/"
     cp target/release/scene-switcher-plugin "$TMP/plugin/scene-switcher-plugin-$TARGET"
     cp target/release/scene-switcher "$TMP/scene-switcher"
