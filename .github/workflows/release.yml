@@ -1,0 +1,112 @@
+name: release
+
+# On a published GitHub Release, build the plugin and the command-line tool
+# for x86_64 and aarch64 and attach them to that release:
+#
+#   io.github.koconnorgit.scene-switcher.zip   the plugin folder, both binaries
+#   scene-switcher-<target>                    the command-line tool
+#
+# Also runnable manually, which builds the same files without attaching them.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PLUGIN: io.github.koconnorgit.scene-switcher
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          # An older Ubuntu, so the binaries run against older C libraries too.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      # The plugin and the tool are one crate, released under one version.
+      - name: Versions match tag
+        if: github.event_name == 'release'
+        run: |
+          ver="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          plugin="$(jq -r .Version plugin/manifest.json)"
+          tag="${{ github.event.release.tag_name }}"
+          if [ "$tag" != "v$ver" ] && [ "$tag" != "$ver" ]; then
+            echo "::error::Release tag '$tag' does not match Cargo.toml version '$ver' (expected v$ver)."
+            exit 1
+          fi
+          if [ "$plugin" != "$ver" ]; then
+            echo "::error::plugin/manifest.json version '$plugin' does not match Cargo.toml version '$ver'."
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: |
+          cargo build --release --locked
+          mkdir out
+          cp target/release/scene-switcher "out/scene-switcher-${{ matrix.target }}"
+          cp target/release/scene-switcher-plugin "out/scene-switcher-plugin-${{ matrix.target }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.target }}
+          path: out/*
+          compression-level: 0
+
+  package:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: out
+          merge-multiple: true
+
+      # The zip holds the plugin folder itself, to extract into OpenDeck's plugins folder.
+      - name: Package
+        run: |
+          dir="$PLUGIN.sdPlugin"
+          mkdir -p "dist/$dir"
+          cp plugin/manifest.json plugin/*.html "dist/$dir/"
+          cp -r plugin/img "dist/$dir/"
+          cp out/scene-switcher-plugin-* "dist/$dir/"
+          chmod +x "dist/$dir"/scene-switcher-plugin-* out/scene-switcher-*
+          (cd dist && zip -r "$PLUGIN.zip" "$dir")
+          mkdir release
+          mv "dist/$PLUGIN.zip" release/
+          for tool in out/scene-switcher-*; do
+            case "$tool" in *plugin*) ;; *) cp "$tool" release/ ;; esac
+          done
+          ls -l release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scene-switcher
+          path: release/*
+
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" release/* --clobber

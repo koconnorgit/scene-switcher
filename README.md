@@ -118,4 +118,6 @@ Command-line scenes are JSON files in `~/.config/scene-switcher/scenes/`. They a
 cargo test
 ```
 
+Releases: bump `version` in `Cargo.toml` and `Version` in `plugin/manifest.json` (they must match), then publish a GitHub Release tagged `vX.Y.Z`. The release workflow builds the plugin and the command-line tool for x86_64 and aarch64 and attaches `io.github.koconnorgit.scene-switcher.zip` (the plugin folder) and `scene-switcher-<target>` (the tool).
+
 `src/engine.rs` holds capture and recall; `src/kwin/*.js` are the KWin scripts; `src/bin/scene-switcher-plugin.rs` is the OpenDeck plugin.

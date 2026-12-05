@@ -3,7 +3,8 @@
   "Author": "koconnorgit",
   "Version": "0.1.0",
   "CodePaths": {
-    "x86_64-unknown-linux-gnu": "scene-switcher-plugin-x86_64-unknown-linux-gnu"
+    "x86_64-unknown-linux-gnu": "scene-switcher-plugin-x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu": "scene-switcher-plugin-aarch64-unknown-linux-gnu"
   },
   "CodePathLin": "scene-switcher-plugin-x86_64-unknown-linux-gnu",
   "OS": [
