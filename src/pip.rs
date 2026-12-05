@@ -16,8 +16,30 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+/// How long a key press is given to change the set of pop-outs.
+const SETTLE: Duration = Duration::from_secs(3);
+/// The same when another press follows if nothing happens. A pop-out shows
+/// up within about 70 ms of a press that works.
+const QUICK: Duration = Duration::from_millis(500);
+/// How many presses a video gets to pop out.
+const PRESSES: u32 = 6;
+
 /// Title Firefox gives its pop-out windows (English locale).
 pub const PIP_TITLE: &str = "Picture-in-Picture";
+
+/// What was done to pop-outs since [`take_log`] was last called, for
+/// working out afterwards why a recall was slow.
+static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note(line: String) {
+    if let Ok(mut log) = LOG.lock() {
+        log.push(line);
+    }
+}
+
+pub fn take_log() -> Vec<String> {
+    LOG.lock().map(|mut log| std::mem::take(&mut *log)).unwrap_or_default()
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Claim {
@@ -89,6 +111,13 @@ impl<'a> Pip<'a> {
     /// Make the tab's video popped out (or not). Returns the pop-out window id.
     pub fn ensure(&mut self, tab: &Tab, want: bool) -> Result<Option<String>> {
         let (mine, unclaimed) = self.lookup(tab)?;
+        note(format!(
+            "'{}': want {}, {}, {} unclaimed",
+            tab.title,
+            if want { "out" } else { "in" },
+            if mine.is_some() { "known pop-out" } else { "no known pop-out" },
+            unclaimed.len()
+        ));
         match (mine, want) {
             (Some(w), true) => Ok(Some(w.id)),
             (Some(w), false) => {
@@ -98,18 +127,28 @@ impl<'a> Pip<'a> {
             // Every pop-out is accounted for, so this tab can't have one.
             (None, false) if unclaimed.is_empty() => Ok(None),
             (None, false) => {
-                if let Toggle::Appeared(id) = self.toggle(tab)? {
+                if let Toggle::Appeared(id) = self.toggle(tab, SETTLE)? {
                     self.close(&id)?;
                 }
                 Ok(None)
             }
             (None, true) => {
-                let mut outcome = self.toggle(tab)?;
-                if matches!(outcome, Toggle::Vanished(_) | Toggle::NoChange) {
-                    // Vanished: it was already popped out by hand, so pop it out again
-                    // to learn its window. NoChange: the key press was lost (seen once
-                    // while the desktop was in use), so press it once more.
-                    outcome = self.toggle(tab)?;
+                // Firefox ignores the shortcut on a tab for a while after the
+                // tab has changed windows (measured 2026-12-05: the press right
+                // after a move did nothing every time, one 3 s later worked),
+                // and a press is now and then lost while the desktop is in use.
+                // So a press that does nothing is soon followed by another.
+                let mut outcome = self.toggle(tab, QUICK)?;
+                for _ in 1..PRESSES {
+                    if !matches!(outcome, Toggle::NoChange) {
+                        break;
+                    }
+                    outcome = self.toggle(tab, QUICK)?;
+                }
+                if matches!(outcome, Toggle::Vanished(_)) {
+                    // It was already popped out by hand, so pop it out again
+                    // to learn its window.
+                    outcome = self.toggle(tab, SETTLE)?;
                 }
                 match outcome {
                     Toggle::Appeared(id) => {
@@ -129,7 +168,7 @@ impl<'a> Pip<'a> {
         if mine.is_some() || unclaimed.is_empty() {
             return Ok(mine);
         }
-        match self.toggle(tab)? {
+        match self.toggle(tab, SETTLE)? {
             Toggle::NoChange => Ok(None),
             Toggle::Appeared(id) => {
                 self.close(&id)?;
@@ -140,7 +179,7 @@ impl<'a> Pip<'a> {
                     .into_iter()
                     .find(|w| w.id == old)
                     .ok_or_else(|| anyhow!("lost track of the pop-out for '{}'", tab.title))?;
-                let Toggle::Appeared(new) = self.toggle(tab)? else {
+                let Toggle::Appeared(new) = self.toggle(tab, SETTLE)? else {
                     bail!("could not pop '{}' back out", tab.title);
                 };
                 self.claim(tab, &new);
@@ -213,9 +252,10 @@ impl<'a> Pip<'a> {
         Ok(())
     }
 
-    /// Press the shortcut on this tab and report what happened to the set of pop-outs.
-    /// Focus and the previously showing tab are put back afterwards.
-    fn toggle(&mut self, tab: &Tab) -> Result<Toggle> {
+    /// Press the shortcut on this tab and report what happened to the set of
+    /// pop-outs within `patience`. Focus and the previously showing tab are
+    /// put back afterwards.
+    fn toggle(&mut self, tab: &Tab, patience: Duration) -> Result<Toggle> {
         let snap = self.kwin.snapshot()?;
         let pid = self.browsers[tab.browser].pid;
         let before = pip_ids(&snap, pid);
@@ -226,7 +266,9 @@ impl<'a> Pip<'a> {
         let focus = self.browsers[tab.browser]
             .request("focus_tab", json!({ "tab_id": tab.id, "token": token }))?;
 
-        let outcome = self.press_in_window(&token, pid, &before);
+        let started = Instant::now();
+        let outcome = self.press_in_window(&token, pid, &before, patience);
+        note(format!("  pressed on '{}': {outcome:?} after {} ms", tab.title, started.elapsed().as_millis()));
 
         let _ = self.browsers[tab.browser].request(
             "release_window",
@@ -238,7 +280,13 @@ impl<'a> Pip<'a> {
         outcome
     }
 
-    fn press_in_window(&mut self, token: &str, pid: i64, before: &HashSet<String>) -> Result<Toggle> {
+    fn press_in_window(
+        &mut self,
+        token: &str,
+        pid: i64,
+        before: &HashSet<String>,
+        patience: Duration,
+    ) -> Result<Toggle> {
         let window = wait_for(self.kwin, Duration::from_secs(2), |s| {
             s.windows.iter().find(|w| w.caption.starts_with(token)).map(|w| w.id.clone())
         })?
@@ -256,7 +304,7 @@ impl<'a> Pip<'a> {
         }
         self.keyboard.as_mut().unwrap().press_pip_shortcut()?;
 
-        let after = wait_for(self.kwin, Duration::from_secs(3), |s| {
+        let after = wait_for(self.kwin, patience, |s| {
             let now = pip_ids(s, pid);
             (now != *before).then_some(now)
         })?;

@@ -409,14 +409,16 @@ async fn recall(instance: &Instance) {
     match with_engine(move |engine| engine.recall(&scene)).await {
         Ok(report) => {
             println!(
-                "Scene {id}: recalled {} window(s), {} moved tab(s), {} video(s), {} audio level(s); skipped: [{}]; problems: [{}]",
+                "Scene {id}: recalled {} window(s), {} moved tab(s), {} video(s), {} audio level(s); skipped: [{}]; problems: [{}]; took: [{}]",
                 report.windows,
                 report.tabs,
                 report.videos,
                 report.audio,
                 report.skipped.join("; "),
-                report.problems.join("; ")
+                report.problems.join("; "),
+                report.timing_summary()
             );
+            report.pip_log.iter().for_each(|line| println!("  pip: {line}"));
             // A window opened to hold the scene's tabs again is the scene's
             // window from now on, for recalling and for storing again.
             if !report.adopted.is_empty() {

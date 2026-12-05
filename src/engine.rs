@@ -40,6 +40,10 @@ pub struct Report {
     /// Windows now standing in for saved windows that had been closed. The
     /// caller should [`Scene::rebind`] its copy of the scene to them.
     pub adopted: Vec<Adopted>,
+    /// How long each part of the recall took, in the order they ran.
+    pub timings: Vec<(&'static str, std::time::Duration)>,
+    /// What was done to popped-out videos, step by step.
+    pub pip_log: Vec<String>,
     /// Parts of the scene that are not open right now.
     pub skipped: Vec<String>,
     /// Parts that are open but could not be restored.
@@ -54,6 +58,19 @@ pub struct Adopted {
 }
 
 impl Report {
+    /// Note that the part of the recall called `step` ran from `since` until now.
+    fn timed(&mut self, step: &'static str, since: &mut std::time::Instant) {
+        self.timings.push((step, since.elapsed()));
+        *since = std::time::Instant::now();
+    }
+
+    /// The timings as text, e.g. `videos 2100 ms, windows 12 ms`.
+    pub fn timing_summary(&self) -> String {
+        let parts: Vec<String> =
+            self.timings.iter().map(|(step, took)| format!("{step} {} ms", took.as_millis())).collect();
+        parts.join(", ")
+    }
+
     pub fn restored(&self) -> usize {
         self.windows + self.videos + self.audio + self.tabs
     }
@@ -199,6 +216,7 @@ impl Engine {
             }
         }
 
+        let mut clock = std::time::Instant::now();
         let mut snap = self.kwin.snapshot()?;
         // Pop-out windows are placed through their tab. They share the
         // browser's window class, so left in they could be mistaken for one of
@@ -228,6 +246,8 @@ impl Engine {
             ));
         }
 
+        report.timed("windows", &mut clock);
+
         let wants_audio = scene.windows.iter().any(|w| !w.audio.is_empty());
         let streams = if wants_audio { self.streams(&mut report) } else { Vec::new() };
         for (saved, pair) in scene.windows.iter().zip(&pairs) {
@@ -240,6 +260,7 @@ impl Engine {
                 self.set_level(stream, want.level, &mut report);
             }
         }
+        report.timed("window audio", &mut clock);
         Ok(report)
     }
 
@@ -250,6 +271,7 @@ impl Engine {
         report: &mut Report,
         pip_placements: &mut Vec<(&'s SavedPip, String)>,
     ) -> Result<()> {
+        let mut clock = std::time::Instant::now();
         let mut live = browser::list_tabs(browsers)?;
         let pids: Vec<i64> = browsers.iter().map(|b| b.pid).collect();
         let level_of = |streams: &[Stream], tab: &Tab| -> Option<StreamLevel> {
@@ -261,25 +283,52 @@ impl Engine {
         let urls: Vec<&str> = scene.tabs.iter().map(|t| t.url.as_str()).collect();
         let matched = scene::match_tabs(&urls, &live);
         let streams_before = self.streams(report);
-        // Tabs go back to their windows first: a video is popped out of the
-        // window its tab is in.
-        self.rehome_tabs(scene, browsers, &mut live, &matched, report);
-        for (saved, live_index) in scene.tabs.iter().zip(&matched) {
+        crate::pip::take_log();
+        report.timed("reading tabs and levels", &mut clock);
+
+        // Videos before tabs are moved: Firefox ignores the pop-out shortcut on
+        // a tab for a while after the tab has changed windows (measured
+        // 2026-12-05, about half a second and sometimes more).
+        let mut popped: Vec<Option<String>> = vec![None; scene.tabs.len()];
+        for (n, (saved, live_index)) in scene.tabs.iter().zip(&matched).enumerate() {
             let Some(tab) = live_index.map(|i| &live[i]) else {
                 report.skipped.push(format!("tab not open: {}", label(&saved.title, &saved.url)));
                 continue;
             };
-            let outcome = Pip::new(&mut self.kwin, browsers, &mut self.keyboard)
-                .ensure(tab, saved.pip.is_some());
-            match (outcome, &saved.pip) {
-                (Ok(Some(window)), Some(pip)) => {
-                    pip_placements.push((pip, window));
+            match Pip::new(&mut self.kwin, browsers, &mut self.keyboard).ensure(tab, saved.pip.is_some()) {
+                Ok(window) => {
+                    popped[n] = window;
                     report.videos += 1;
                 }
-                (Ok(_), _) => report.videos += 1,
-                (Err(e), _) => report.problems.push(format!("{}: {e}", saved.title)),
+                Err(e) => report.problems.push(format!("{}: {e}", saved.title)),
             }
         }
+        report.timed("videos", &mut clock);
+
+        let was_in: Vec<i64> = live.iter().map(|t| t.window_id).collect();
+        self.rehome_tabs(scene, browsers, &mut live, &matched, report);
+        // A pop-out is expected to stay with its tab through the move. If one
+        // didn't, it is popped out again here, the slow way.
+        for (n, (saved, live_index)) in scene.tabs.iter().zip(&matched).enumerate() {
+            let Some(i) = *live_index else { continue };
+            if live[i].window_id == was_in[i] || saved.pip.is_none() || popped[n].is_none() {
+                continue;
+            }
+            match Pip::new(&mut self.kwin, browsers, &mut self.keyboard).ensure(&live[i], true) {
+                Ok(window) => popped[n] = window,
+                Err(e) => {
+                    popped[n] = None;
+                    report.problems.push(format!("{}: {e}", saved.title));
+                }
+            }
+        }
+        for (saved, window) in scene.tabs.iter().zip(popped) {
+            if let (Some(pip), Some(window)) = (&saved.pip, window) {
+                pip_placements.push((pip, window));
+            }
+        }
+        report.pip_log = crate::pip::take_log();
+        report.timed("moving tabs", &mut clock);
         // Popping videos in and out flips through tabs; finish on the ones the scene shows.
         for (saved, live_index) in scene.tabs.iter().zip(&matched) {
             if let (true, Some(i)) = (saved.active, live_index) {
@@ -301,6 +350,8 @@ impl Engine {
                 }
             }
         }
+
+        report.timed("showing tabs and keeping levels", &mut clock);
 
         // Audio levels the scene stores for tabs.
         let urls: Vec<&str> = scene.audio.iter().map(|a| a.url.as_str()).collect();
@@ -326,6 +377,7 @@ impl Engine {
                 self.set_level(s, saved.stream, report);
             }
         }
+        report.timed("tab audio", &mut clock);
         Ok(())
     }
 
