@@ -168,7 +168,11 @@ impl Engine {
             }
         }
 
-        let snap = self.kwin.snapshot()?;
+        let mut snap = self.kwin.snapshot()?;
+        // Pop-out windows are placed through their tab. They share the
+        // browser's window class, so left in they could be mistaken for one of
+        // its ordinary windows and have that window's placement applied.
+        snap.windows.retain(|w| !is_pip_window(w));
         let pairs = scene.pair_windows(&snap.windows);
         let mut placements = scene.plan(&snap, &pairs);
         report.windows = placements.len();
@@ -417,7 +421,11 @@ impl Engine {
                 popouts.extend(browser.map(|b| (b, w.clone())));
                 continue;
             }
-            targets.windows.push(scene::WindowTarget { class: w.class.clone(), caption: w.caption.clone() });
+            targets.windows.push(scene::WindowTarget {
+                class: w.class.clone(),
+                caption: w.caption.clone(),
+                id: Some(w.id.clone()),
+            });
             // The browser window is recognised by its title, which leads with its showing tab's.
             let showing = tabs.iter().find(|t| {
                 Some(t.browser) == browser && t.active && !t.title.is_empty() && w.caption.starts_with(&t.title)

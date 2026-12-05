@@ -28,6 +28,10 @@ pub struct WindowTarget {
     pub class: String,
     /// Title when the window was chosen; only used to tell apart several windows of one app.
     pub caption: String,
+    /// The window manager's id for the window, which lasts as long as the
+    /// window does. The surest way to find it again; see [`pair`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -54,6 +58,11 @@ pub struct Scene {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedWindow {
+    /// The window manager's id for the window at capture time. It identifies
+    /// the same window for as long as that window stays open, whatever its
+    /// title does (a browser window's title follows its showing tab).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub class: String,
     /// Title at capture time. Preferred when several windows share a class.
     pub caption: String,
@@ -79,6 +88,7 @@ pub struct SavedWindow {
 impl SavedWindow {
     pub fn from_live(w: &LiveWindow, audio: Vec<SavedStream>) -> Self {
         Self {
+            id: Some(w.id.clone()),
             class: w.class.clone(),
             caption: w.caption.clone(),
             title_contains: None,
@@ -164,7 +174,13 @@ impl Scene {
         let wanted: Vec<Wanted> = self
             .windows
             .iter()
-            .map(|w| Wanted { class: &w.class, caption: &w.caption, title_contains: w.title_contains.as_deref() })
+            .map(|w| Wanted {
+                id: w.id.as_deref(),
+                class: &w.class,
+                caption: &w.caption,
+                title_contains: w.title_contains.as_deref(),
+                place: Some((w.output.as_deref(), w.x, w.y, w.width, w.height)),
+            })
             .collect();
         pair(&wanted, live)
     }
@@ -226,30 +242,64 @@ impl Scene {
 }
 
 struct Wanted<'a> {
+    id: Option<&'a str>,
     class: &'a str,
     caption: &'a str,
     title_contains: Option<&'a str>,
+    /// Where the window was when it was saved: (output, x, y, width, height).
+    place: Option<(Option<&'a str>, f64, f64, f64, f64)>,
 }
 
-/// Pair wanted windows with live ones of the same app. Exact title matches
-/// go first, so two windows of one app keep their roles; whatever is left
-/// is handed out in order.
+/// Pair wanted windows with live ones of the same app, most certain evidence
+/// first:
+///
+///  1. the same window id: it is that very window, still open;
+///  2. the same title: two windows of one app keep their roles across a restart;
+///  3. whatever is left, preferring the window on the saved monitor that sits
+///     closest to the saved position.
+///
+/// The third step is a guess, and it used to be "the first window of the app",
+/// which for a browser with two windows was a coin toss: a browser window's
+/// title is its showing tab's, so step 2 fails as soon as the tab changes, and
+/// the scene was then applied to the other window (observed 2026-12-04).
 fn pair(wanted: &[Wanted], live: &[LiveWindow]) -> Vec<Option<usize>> {
     let mut taken = vec![false; live.len()];
     let mut assigned = vec![None; wanted.len()];
-    for exact in [true, false] {
+    let eligible = |want: &Wanted, w: &LiveWindow| {
+        w.class.eq_ignore_ascii_case(want.class)
+            && want
+                .title_contains
+                .map_or(true, |t| w.caption.to_lowercase().contains(&t.to_lowercase()))
+    };
+    // How far a live window is from where the wanted one was saved; smaller is
+    // a better guess. Another monitor counts as further than anything on the same one.
+    let distance = |want: &Wanted, w: &LiveWindow| -> f64 {
+        let Some((output, x, y, width, height)) = want.place else { return 0.0 };
+        let elsewhere = if w.output.as_deref() == output { 0.0 } else { 1e9 };
+        elsewhere + (w.x - x).abs() + (w.y - y).abs() + (w.width - width).abs() + (w.height - height).abs()
+    };
+
+    for pass in 0..3 {
         for (i, want) in wanted.iter().enumerate() {
             if assigned[i].is_some() {
                 continue;
             }
-            let hit = live.iter().enumerate().find(|(j, w)| {
+            let mut candidates = live.iter().enumerate().filter(|(j, w)| {
                 !taken[*j]
-                    && w.class.eq_ignore_ascii_case(want.class)
-                    && want
-                        .title_contains
-                        .map_or(true, |t| w.caption.to_lowercase().contains(&t.to_lowercase()))
-                    && (!exact || w.caption == want.caption)
+                    && eligible(want, w)
+                    && match pass {
+                        0 => want.id == Some(w.id.as_str()),
+                        1 => w.caption == want.caption,
+                        _ => true,
+                    }
             });
+            let hit = if pass < 2 {
+                candidates.next()
+            } else {
+                // `min_by` keeps the first of equals, so with no saved place
+                // this is still "in order".
+                candidates.min_by(|a, b| distance(want, a.1).total_cmp(&distance(want, b.1)))
+            };
             if let Some((j, _)) = hit {
                 taken[j] = true;
                 assigned[i] = Some(j);
@@ -263,7 +313,13 @@ fn pair(wanted: &[Wanted], live: &[LiveWindow]) -> Vec<Option<usize>> {
 pub fn resolve_windows(targets: &[WindowTarget], live: &[LiveWindow]) -> Vec<Option<usize>> {
     let wanted: Vec<Wanted> = targets
         .iter()
-        .map(|t| Wanted { class: &t.class, caption: &t.caption, title_contains: None })
+        .map(|t| Wanted {
+            id: t.id.as_deref(),
+            class: &t.class,
+            caption: &t.caption,
+            title_contains: None,
+            place: None,
+        })
         .collect();
     pair(&wanted, live)
 }
@@ -338,8 +394,8 @@ mod tests {
     #[test]
     fn targets_resolve_to_their_own_window_even_after_a_retitle() {
         let targets = [
-            WindowTarget { class: "Firefox".into(), caption: "Mail".into() },
-            WindowTarget { class: "gimp".into(), caption: String::new() },
+            WindowTarget { class: "Firefox".into(), caption: "Mail".into(), id: None },
+            WindowTarget { class: "gimp".into(), caption: String::new(), id: None },
         ];
         let windows = [live("a", "firefox", "News"), live("b", "firefox", "Mail"), live("c", "discord", "Chat")];
         assert_eq!(resolve_windows(&targets, &windows), vec![Some(1), None]);
@@ -363,6 +419,43 @@ mod tests {
         let x_of = |id: &str| placements.iter().find(|p| p.id == id).unwrap().x;
         assert_eq!(x_of("n"), 10.0);
         assert_eq!(x_of("m"), 20.0);
+    }
+
+    #[test]
+    fn a_browser_window_is_found_again_after_its_showing_tab_changes() {
+        // Two browser windows. The scene saved the one on DP-1 while it showed "Kick".
+        let mut kick = live("w1", "firefox", "Kick — Mozilla Firefox");
+        kick.output = Some("DP-1".into());
+        kick.x = 2649.0;
+        let mut reddit = live("w2", "firefox", "reddit — Mozilla Firefox");
+        reddit.output = Some("DP-2".into());
+        let mut scene = scene_of(&snap(vec![kick.clone()], 0.0));
+
+        // It now shows another tab, so its title no longer matches, and the
+        // other window comes first in the list. The id still says which it is.
+        kick.caption = "Twitch — Mozilla Firefox".into();
+        let now = [reddit.clone(), kick.clone()];
+        assert_eq!(scene.pair_windows(&now), vec![Some(1)]);
+
+        // A scene saved before ids were stored: the window on the saved
+        // monitor, where the saved one sat, is the better guess.
+        scene.windows[0].id = None;
+        assert_eq!(scene.pair_windows(&now), vec![Some(1)]);
+
+        // The browser was restarted (new ids) and both titles differ: still
+        // the one sitting where the saved window was.
+        scene.windows[0].id = Some("gone".into());
+        assert_eq!(scene.pair_windows(&now), vec![Some(1)]);
+
+        // A title match outranks position: the roles survive a restart even
+        // if the windows have been moved around.
+        let mut moved = kick.clone();
+        moved.caption = "Kick — Mozilla Firefox".into();
+        moved.output = Some("DP-2".into());
+        let mut other = reddit.clone();
+        other.output = Some("DP-1".into());
+        other.x = 2649.0;
+        assert_eq!(scene.pair_windows(&[other, moved]), vec![Some(1)]);
     }
 
     #[test]
