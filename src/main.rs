@@ -99,8 +99,8 @@ fn tabs() -> Result<()> {
 }
 
 /// Let the user choose targets by clicking windows, until they press Enter.
-fn pick(engine: &mut Engine) -> Result<Targets> {
-    engine.begin_selection(&Targets::default())?;
+fn pick(engine: &mut Engine, name: &str) -> Result<Targets> {
+    engine.begin_selection(&Targets::default(), name, "Press Enter in the terminal to store.")?;
     println!("Click windows or taskbar entries to toggle them. Press Enter here when done.");
     let (done_tx, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -121,7 +121,7 @@ fn capture(name: &str, windows: &[String], all: bool, tab_selectors: &[String], 
     }
     let mut engine = Engine::new()?;
     if pick_mode {
-        let targets = pick(&mut engine)?;
+        let targets = pick(&mut engine, name)?;
         if targets.is_empty() {
             bail!("nothing was selected");
         }

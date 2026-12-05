@@ -305,7 +305,12 @@ async fn begin_selection(instance: &Instance) {
     let id = instance.instance_id.clone();
     let Some(settings) = SETTINGS.lock().await.get(&id).cloned() else { return };
     let targets = settings.targets.clone();
-    match with_engine(move |engine| engine.begin_selection(&targets)).await {
+    let label = display_label(instance, &settings).await;
+    match with_engine(move |engine| {
+        engine.begin_selection(&targets, &label, "Press the key again to store.")
+    })
+    .await
+    {
         Ok(count) => {
             println!("Scene {id}: picking windows ({count} already chosen)");
             *SELECTING.lock().await = Some(Selecting { instance_id: id.clone(), count });

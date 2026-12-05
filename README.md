@@ -55,7 +55,7 @@ Needed only for browser tabs. Install [OpenDeck Link](https://github.com/koconno
 ### Scene
 
 - **Tap** to recall the scene.
-- **Hold** for 1 second to choose what the scene covers. The key turns blue. Click the windows you want: on screen, in the taskbar, or in a taskbar hover preview. Each click toggles a window; chosen windows dim. **Press the key again** to store.
+- **Hold** for 1 second to choose what the scene covers. The key turns blue. Click the windows you want: on screen, in the taskbar, or in a taskbar hover preview. Each click toggles a window; chosen windows dim, and a panel in the corner of the screen lists what is selected, or says that nothing is. **Press the key again** to store.
 - Hold and then press, without clicking anything, to store the same windows again in their current state.
 - Pressing another Scene key or the Clear key, or waiting 60 seconds, backs out without storing.
 
@@ -94,7 +94,7 @@ Command-line scenes are JSON files in `~/.config/scene-switcher/scenes/`. They a
 ## How it works
 
 - **Windows.** Wayland does not let an application move other applications' windows, so each operation loads a short script into KWin over D-Bus. The script does the work inside the compositor and calls back with the result.
-- **Picking windows.** While a key is picking, a KWin script toggles every window that becomes active, then clears the active window so that the next click on any window counts again. Afterwards focus, stacking order and minimized windows are put back.
+- **Picking windows.** While a key is picking, a KWin script toggles every window that becomes active, then clears the active window so that the next click on any window counts again. The same script draws the panel that lists the selection; if Plasma's QML components are missing it falls back to a version without the panel. Afterwards focus, stacking order and minimized windows are put back.
 - **Tabs.** Tab state comes from OpenDeck Link: the tool connects to the socket its helper opens for each Firefox process in `$XDG_RUNTIME_DIR/opendeck-link/`.
 - **Picture-in-Picture.** Firefox has no API to pop a video out, for pages or for extensions. The tool focuses the tab and presses Firefox's own shortcut (Ctrl+Shift+]) from a virtual keyboard, and closes the pop-out window to pop a video back in. Pop-out windows don't say which tab they belong to, so the tool remembers the ones it opened and identifies others by toggling them once.
 - **Audio.** Levels are read and set per PipeWire stream. A tab's stream is found by the Firefox process and the tab's title; an application's streams by its process and its helper processes. Popping a video in or out never changes its level. Firefox's own tab mute is left alone unless the tab really was tab-muted when the scene was stored.

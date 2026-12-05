@@ -12,6 +12,7 @@ const APPLY_JS: &str = include_str!("kwin/apply.js");
 const CONTROL_JS: &str = include_str!("kwin/control.js");
 const SELECT_JS: &str = include_str!("kwin/select.js");
 const RESTORE_JS: &str = include_str!("kwin/restore.js");
+const SELECTION_QML: &str = include_str!("kwin/Selection.qml");
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LiveWindow {
@@ -90,6 +91,20 @@ impl Callback {
     }
 }
 
+/// What the on-screen panel shows while windows are being selected.
+pub struct SelectionPanel {
+    /// Heading, e.g. the scene's name.
+    pub title: String,
+    /// Short instructions under the list, one per line.
+    pub hint: Vec<String>,
+    /// Processes that are connected browsers: their windows bring tabs along.
+    pub browser_pids: Vec<i64>,
+    /// The title browsers give a popped-out video's window.
+    pub pip_title: String,
+    /// Pop-out window id → the title of the tab it belongs to, where known.
+    pub pip_names: std::collections::HashMap<String, String>,
+}
+
 pub struct KWin {
     conn: Connection,
     rx: mpsc::Receiver<String>,
@@ -137,22 +152,54 @@ impl KWin {
     /// toggled and reported through [`KWin::drain_events`]. `selected` start
     /// out selected; `minimized` are minimized again whenever picking them
     /// restores them. Returns a handle for [`KWin::stop_selecting`].
-    pub fn start_selecting(&mut self, selected: &[String], minimized: &[String]) -> Result<String> {
-        while self.events.try_recv().is_ok() {}
-        let payload =
-            serde_json::json!({ "selected": selected, "minimized": minimized, "dim": 0.55 }).to_string();
-        let (name, path) = self.write_script(SELECT_JS, Some(&payload))?;
-        let started = self.load(&name, &path).and_then(|()| {
-            self.events
-                .recv_timeout(Duration::from_secs(5))
-                .map_err(|_| anyhow!("timed out waiting for KWin to enter selection mode"))
-        });
-        let _ = std::fs::remove_file(&path);
-        if let Err(e) = started {
-            self.unload(&name);
-            return Err(e);
+    ///
+    /// A panel listing the selection is shown on screen while it lasts; `panel`
+    /// says what to put in it. If the panel can't be shown (it needs Plasma's
+    /// QML components), selection still works without it, and the second
+    /// value returned is false.
+    pub fn start_selecting(
+        &mut self,
+        selected: &[String],
+        minimized: &[String],
+        panel: &SelectionPanel,
+    ) -> Result<(String, bool)> {
+        let payload = serde_json::json!({
+            "selected": selected,
+            "minimized": minimized,
+            "dim": 0.55,
+            "title": panel.title,
+            "hint": panel.hint,
+            "browser_pids": panel.browser_pids,
+            "pip_title": panel.pip_title,
+            "pip_names": panel.pip_names,
+        })
+        .to_string();
+
+        for (template, declarative) in [(SELECTION_QML, true), (SELECT_JS, false)] {
+            while self.events.try_recv().is_ok() {}
+            let (name, path) = self.write_script(template, Some(&payload), declarative)?;
+            let method = if declarative { "loadDeclarativeScript" } else { "loadScript" };
+            let started = self.load(&name, &path, method).and_then(|()| {
+                self.events
+                    .recv_timeout(Duration::from_secs(4))
+                    .map_err(|_| anyhow!("timed out waiting for KWin to enter selection mode"))
+            });
+            let _ = std::fs::remove_file(&path);
+            if declarative {
+                let _ = path.parent().map(std::fs::remove_dir);
+            }
+            match started {
+                Ok(_) => return Ok((name, declarative)),
+                Err(e) => {
+                    self.unload(&name);
+                    if !declarative {
+                        return Err(e);
+                    }
+                    eprintln!("Selection panel unavailable ({e:#}); selecting without it");
+                }
+            }
         }
-        Ok(name)
+        unreachable!("the loop returns on its last pass")
     }
 
     /// Leave selection mode and put the desktop back as `before` describes it.
@@ -190,7 +237,12 @@ impl KWin {
         );
     }
 
-    fn write_script(&mut self, template: &str, payload: Option<&str>) -> Result<(String, std::path::PathBuf)> {
+    fn write_script(
+        &mut self,
+        template: &str,
+        payload: Option<&str>,
+        declarative: bool,
+    ) -> Result<(String, std::path::PathBuf)> {
         let service = self
             .conn
             .unique_name()
@@ -203,7 +255,16 @@ impl KWin {
         }
         self.counter += 1;
         let name = format!("scene-switcher-{}-{}", std::process::id(), self.counter);
-        let path = std::env::temp_dir().join(format!("{name}.js"));
+        let path = if declarative {
+            // QML caches each folder's listing, and then rejects a file added
+            // to a folder it has seen ("File name case mismatch"), so every
+            // QML script gets a folder of its own.
+            let dir = std::env::temp_dir().join(&name);
+            std::fs::create_dir_all(&dir)?;
+            dir.join("Main.qml")
+        } else {
+            std::env::temp_dir().join(format!("{name}.js"))
+        };
         std::fs::write(&path, script)?;
         Ok((name, path))
     }
@@ -219,8 +280,8 @@ impl KWin {
     }
 
     fn run(&mut self, template: &str, payload: Option<&str>) -> Result<serde_json::Value> {
-        let (name, path) = self.write_script(template, payload)?;
-        let result = self.load(&name, &path).and_then(|()| {
+        let (name, path) = self.write_script(template, payload, false)?;
+        let result = self.load(&name, &path, "loadScript").and_then(|()| {
             self.rx
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(|_| anyhow!("timed out waiting for KWin to answer"))
@@ -235,7 +296,7 @@ impl KWin {
         Ok(reply)
     }
 
-    fn load(&self, name: &str, path: &std::path::Path) -> Result<()> {
+    fn load(&self, name: &str, path: &std::path::Path, method: &str) -> Result<()> {
         let path = path.to_string_lossy();
         let path = path.as_ref();
         let id: i32 = self
@@ -244,7 +305,7 @@ impl KWin {
                 Some("org.kde.KWin"),
                 "/Scripting",
                 Some("org.kde.kwin.Scripting"),
-                "loadScript",
+                method,
                 &(path, name),
             )
             .context("loading script into KWin (is KWin running?)")?

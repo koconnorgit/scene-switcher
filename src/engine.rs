@@ -4,8 +4,8 @@
 use crate::audio::{self, SavedStream, Stream, StreamLevel};
 use crate::browser::{self, Tab};
 use crate::keys::Keyboard;
-use crate::kwin::{KWin, LiveWindow};
-use crate::pip::{is_pip_window, Pip};
+use crate::kwin::{KWin, LiveWindow, SelectionPanel};
+use crate::pip::{is_pip_window, Pip, PIP_TITLE};
 use crate::scene::{self, SavedAudio, SavedPip, SavedTab, SavedWindow, Scene, Targets};
 use anyhow::{bail, Result};
 use serde_json::json;
@@ -320,6 +320,8 @@ struct Selection {
     before: crate::kwin::Snapshot,
     /// Window ids picked so far, in the order they were picked.
     selected: Vec<String>,
+    /// Whether the on-screen panel is showing the selection.
+    panel: bool,
 }
 
 pub struct SelectionStatus {
@@ -329,8 +331,10 @@ pub struct SelectionStatus {
 }
 
 impl Engine {
-    /// Enter selection mode, starting from the windows `targets` already covers.
-    pub fn begin_selection(&mut self, targets: &Targets) -> Result<usize> {
+    /// Enter selection mode, starting from the windows `targets` already
+    /// covers. `title` heads the on-screen panel that lists the selection, and
+    /// `how_to_finish` is its last line (how depends on who is asking).
+    pub fn begin_selection(&mut self, targets: &Targets, title: &str, how_to_finish: &str) -> Result<usize> {
         self.cancel_selection()?;
         let before = self.kwin.snapshot()?;
         let plain: Vec<LiveWindow> =
@@ -341,25 +345,46 @@ impl Engine {
             .map(|i| plain[i].id.clone())
             .collect();
 
-        // A chosen tab is shown as selected through its pop-out, where we know it.
-        if !targets.tabs.is_empty() {
-            let mut browsers = browser::connect_all();
+        // A chosen tab is shown as selected through its pop-out, where we know
+        // it. Known pop-outs are also named in the panel after their tab.
+        let mut browsers = browser::connect_all();
+        let browser_pids: Vec<i64> = browsers.iter().map(|b| b.pid).collect();
+        let mut pip_names = std::collections::HashMap::new();
+        if !browsers.is_empty() {
             let live = browser::list_tabs(&mut browsers).unwrap_or_default();
             let urls: Vec<&str> = targets.tabs.iter().map(|t| t.url.as_str()).collect();
             let matched = scene::match_tabs(&urls, &live);
             let mut pip = Pip::new(&mut self.kwin, &mut browsers, &mut self.keyboard);
-            for tab in matched.iter().flatten().map(|i| &live[*i]) {
+            for (i, tab) in live.iter().enumerate() {
+                let chosen = matched.contains(&Some(i));
+                // Only tabs that could have a pop-out are worth asking about.
+                if !(chosen || tab.audible) {
+                    continue;
+                }
                 if let Some(window) = pip.known(tab)? {
-                    selected.push(window.id);
+                    pip_names.insert(window.id.clone(), tab.title.clone());
+                    if chosen {
+                        selected.push(window.id);
+                    }
                 }
             }
         }
 
         let minimized: Vec<String> =
             before.windows.iter().filter(|w| w.minimized).map(|w| w.id.clone()).collect();
-        let handle = self.kwin.start_selecting(&selected, &minimized)?;
+        let panel = SelectionPanel {
+            title: format!("{title}: selecting windows"),
+            hint: vec![
+                "Click a window or its taskbar entry to add or remove it.".to_string(),
+                how_to_finish.to_string(),
+            ],
+            browser_pids,
+            pip_title: PIP_TITLE.to_string(),
+            pip_names,
+        };
+        let (handle, panel) = self.kwin.start_selecting(&selected, &minimized, &panel)?;
         let count = selected.len();
-        self.selection = Some(Selection { handle, before, selected });
+        self.selection = Some(Selection { handle, before, selected, panel });
         Ok(count)
     }
 
@@ -378,7 +403,8 @@ impl Engine {
             changes.push(format!("{} {name}", if on { "Added" } else { "Removed" }));
         }
         let count = selection.selected.len();
-        if let Some(last) = changes.last() {
+        // Without the panel, a passing message is the only on-screen confirmation.
+        if let (Some(last), false) = (changes.last(), selection.panel) {
             self.kwin.show_message(&format!("{last} — {count} selected"));
         }
         Some(SelectionStatus { count, changes })

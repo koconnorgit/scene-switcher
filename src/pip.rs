@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// Title Firefox gives its pop-out windows (English locale).
-const PIP_TITLE: &str = "Picture-in-Picture";
+pub const PIP_TITLE: &str = "Picture-in-Picture";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Claim {

@@ -5,7 +5,8 @@
     }
     try {
         const windows = workspace.windowList()
-            .filter(w => w.normalWindow && !w.deleted)
+            // KWin's own windows (our selection panel is one) report no process.
+            .filter(w => w.normalWindow && !w.deleted && !(w.pid < 0 && w.resourceClass === ""))
             .map(w => ({
                 id: w.internalId.toString(),
                 class: w.resourceClass,
